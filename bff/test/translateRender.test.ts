@@ -6,7 +6,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import sharp from 'sharp';
-import { renderPage, type Region } from '../src/lib/translate/render';
+import { prepareTranslation, renderPage, type Region } from '../src/lib/translate/render';
+import * as renderer from '../src/lib/translate/render';
 
 const W = 400, H = 300;
 const NO_FONTS = '/nonexistent-fonts';
@@ -140,5 +141,185 @@ test('a light panel closed off by the art is not a bubble: its art stays', async
   const out = await renderPage(before, [{ box: [216, 116, 344, 184], text: 'Meanwhile, at the castle', source: 'その頃、城では', letter: 22 }], 'en', NO_FONTS);
   assert.equal(await ink(out.buffer, figure), await ink(before, figure), 'the figure is untouched');
   assert.ok(await ink(out.buffer, [220, 120, 340, 180]) < 2000, 'and the caption is boxed and rewritten');
+});
+
+test('drawing prepares full-width forms and Japanese punctuation for English', () => {
+  assert.equal(prepareTranslation('Ａｚ０９！？，。　「Hi」『yes』〜～', 'en-US'), 'Az09!?,. “Hi”‘yes’~~');
+});
+
+test('drawing keeps CJK forms for Japanese and Chinese', () => {
+  for (const lang of ['ja', 'zh-TW']) assert.equal(prepareTranslation('Ａ！　「愛」、。〜', lang), 'Ａ！　「愛」、。〜');
+});
+
+test('drawing keeps CJK Extension B ideographs, which sit above the emoji blocks', () => {
+  // 𠮟 (U+20B9F) is the standard Japanese 叱; a filter of everything from U+1F000 up dropped it.
+  for (const lang of ['ja', 'zh']) assert.equal(prepareTranslation('𠮟る𩸽', lang), '𠮟る𩸽');
+});
+
+test('drawing drops unsupported emoji and joiners but keeps supported hearts and music', () => {
+  for (const lang of ['en', 'ja', 'zh']) assert.equal(prepareTranslation('♥♡♪☆★❤️👩‍👩‍👧‍👦🀀', lang), '♥♡♪☆★❤');
+});
+
+test('a tight bubble keeps its outline when the OCR box crosses it', async () => {
+  const cols = [530, 485, 440].map((x, i) => `<rect x="${x}" y="${470 + i * 10}" width="34" height="${300 - i * 40}" fill="black"/>`).join('');
+  const before = await sharp(Buffer.from(`<svg width="1000" height="1400" xmlns="http://www.w3.org/2000/svg">
+    <rect width="1000" height="1400" fill="white"/>
+    <ellipse cx="502" cy="620" rx="100" ry="230" fill="white" stroke="black" stroke-width="5"/>${cols}</svg>`)).png().toBuffer();
+  // Letter is the padded line thickness: a 34 px column with about 24 px of unclip padding on each side.
+  const out = await renderPage(before, [region({ box: [416, 446, 588, 794], letter: 82,
+    text: "I don't understand what you're saying, Kirishima-senpai!" })], 'en', NO_FONTS);
+  const sides: Region['box'][] = [[398, 580, 407, 660], [597, 580, 606, 660]];
+  for (const side of sides) assert.equal(await ink(out.buffer, side), await ink(before, side), 'the sides of the outline survive');
+  const { data, info } = await sharp(out.buffer).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  let textInk = 0, escaped = 0;
+  for (let y = 350; y < 890; y++) for (let x = 370; x < 635; x++) {
+    const i = (y * info.width + x) * info.channels;
+    if (data[i] + data[i + 1] + data[i + 2] >= 180) continue;
+    const radius = ((x - 502) / 100) ** 2 + ((y - 620) / 230) ** 2;
+    if (radius < 0.85) textInk++;
+    if (radius > 1.12) escaped++;
+  }
+  assert.ok(textInk > 100, `translation inside the ellipse: ${textInk}`);
+  assert.equal(escaped, 0, 'no translation ink outside the ellipse');
+});
+
+test('closed counters in Japanese lettering do not become the whole bubble', async () => {
+  // A seed nearest the middle lands inside the middle square's white counter and leaves all five strokes behind.
+  const squares = [420, 470, 520, 570, 620].map((y) =>
+    `<rect x="483" y="${y}" width="40" height="40" fill="white" stroke="black" stroke-width="7"/>`).join('');
+  const before = await sharp(Buffer.from(`<svg width="1000" height="1100" xmlns="http://www.w3.org/2000/svg">
+    <rect width="1000" height="1100" fill="#bbb"/>
+    <ellipse cx="503" cy="540" rx="110" ry="200" fill="white" stroke="black" stroke-width="5"/>${squares}</svg>`)).png().toBuffer();
+  const out = await renderPage(before, [region({ box: [441, 378, 565, 702], letter: 124,
+    source: '口日田ロ口', text: 'Hi' })], 'en', NO_FONTS);
+  const column: Region['box'] = [479, 416, 527, 664];
+  const was = await ink(before, column), now = await ink(out.buffer, column);
+  assert.ok(was > 4000, `the hollow squares have ink: ${was}`);
+  assert.ok(now < was / 2, `the squares are painted over with the bubble: ${was} -> ${now}`);
+});
+
+/** A high-resolution scan with one column in a tall speech bubble. */
+async function tallPage(rx: number, ry: number, colW: number): Promise<Buffer> {
+  const letters = Array.from({ length: Math.floor(ry * 1.4 / 30) }, (_, i) =>
+    `<rect x="${800 - colW / 2}" y="${1200 - ry * 0.7 + i * 30}" width="${colW}" height="12" fill="black"/>`).join('');
+  return sharp(Buffer.from(`<svg width="1600" height="2400" xmlns="http://www.w3.org/2000/svg">
+    <rect width="1600" height="2400" fill="#999"/>
+    <ellipse cx="800" cy="1200" rx="${rx}" ry="${ry}" fill="white" stroke="black" stroke-width="6"/>
+    ${letters}</svg>`)).png().toBuffer();
+}
+
+test('large original lettering still gets a translation when ten shrinking steps would stop too soon', async () => {
+  const before = await tallPage(110, 330, 70);
+  const out = await renderPage(before, [region({ box: [761, 965, 839, 1435], letter: 80,
+    text: 'Kirishimasenpai'.repeat(4) })], 'en', NO_FONTS);
+  assert.ok(await ink(out.buffer, [760, 1050, 840, 1350]) > 100, 'the painted bubble has translation ink');
+});
+
+test('a narrow one-column bubble uses its available width for English', async () => {
+  const before = await tallPage(70, 260, 50);
+  const out = await renderPage(before, [region({ box: [771, 1014, 829, 1386], letter: 50,
+    text: 'Kirishima-senpai, please explain what happened!' })], 'en', NO_FONTS);
+  const { data, info } = await sharp(out.buffer).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  let left = 850, right = 750;
+  for (let y = 1040; y < 1360; y++) for (let x = 750; x < 850; x++) {
+    const i = (y * info.width + x) * info.channels;
+    if (data[i] + data[i + 1] + data[i + 2] < 180) { left = Math.min(left, x); right = Math.max(right, x); }
+  }
+  assert.ok(right - left >= 60, `translation uses at least 60 px of the 140 px bubble: ${right - left}`);
+  // HEAD's thin scaled strip drew 1189 dark pixels here. Whole words at size 18 draw about 1785 (hyphenating at size 27
+  // drew about 4353, but the owner chose whole words over size).
+  const drawn = await ink(out.buffer, [750, 1040, 850, 1360]);
+  assert.ok(drawn > 1500, `readable lettering fills that width rather than a thin scaled strip: ${drawn}`);
+});
+
+test('padded large lettering does not force English into a scaled strip', async () => {
+  const blocks = [710, 830].flatMap((x) => Array.from({ length: 15 }, (_, i) =>
+    `<rect x="${x}" y="${950 + i * 32}" width="70" height="16" fill="black"/>`)).join('');
+  const before = await sharp(Buffer.from(`<svg width="1600" height="2400" xmlns="http://www.w3.org/2000/svg">
+    <rect width="1600" height="2400" fill="#bbb"/>
+    <ellipse cx="800" cy="1200" rx="150" ry="340" fill="white" stroke="black" stroke-width="1"/>${blocks}</svg>`)).png().toBuffer();
+  const out = await renderPage(before, [region({ box: [674, 904, 936, 1496], letter: 180,
+    text: 'I absolutely refuse to accept this nonsense!' })], 'en', NO_FONTS);
+  const { data, info } = await sharp(out.buffer).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const bands: number[] = [];
+  let height = 0;
+  // This rectangle lies wholly inside the ellipse, so only translation ink contributes to the line heights.
+  for (let y = 1000; y < 1400; y++) {
+    let count = 0;
+    for (let x = 690; x < 910; x++) {
+      const i = (y * info.width + x) * info.channels;
+      if (data[i] + data[i + 1] + data[i + 2] < 180) count++;
+    }
+    if (count) height++;
+    else if (height) { bands.push(height); height = 0; }
+  }
+  if (height) bands.push(height);
+  // HEAD's unscaled English has line ink heights [25, 32, 25, 32, 25]; the old relative floor reduces the median to 13.
+  const median = bands.sort((a, b) => a - b)[bands.length >> 1] ?? 0;
+  assert.ok(median >= 25, `English line ink is at least as tall as HEAD's 25 px median: ${median} (${bands})`);
+});
+
+test('ordinary words stay whole when they fit at a readable size', async () => {
+  assert.equal(typeof renderer.chooseTextFit, 'function', 'the renderer exposes its measured wrap and size choice');
+  // These are the padded rooms from the tight ellipse above, with its actual padded line thickness.
+  const sentence = 'I do not understand what you are saying, but I will try to help you if you give me a little more time.';
+  for (const [w, h] of [[119, 301], [153, 153], [169, 108]]) {
+    const fit = await renderer.chooseTextFit(w, h, 82, false, async (size, wrap) => {
+      const { info } = await sharp({ text: { text: sentence, font: `Comic Neue, Noto Sans, Noto Sans SC Bold ${size}`,
+        width: w, dpi: 72, align: 'centre', wrap, rgba: true } }).png().toBuffer({ resolveWithObject: true });
+      return { width: info.width, height: info.height };
+    });
+    assert.equal(fit.wrap, 'word', `ordinary words stay whole in the tight bubble's ${w} × ${h} room`);
+  }
+  const charSizes: number[] = [];
+  const choice = await renderer.chooseTextFit(100, 100, 50, false, async (size, wrap) => {
+    if (wrap === 'word-char') charSizes.push(size);
+    return { width: 100, height: size <= (wrap === 'word' ? 30 : 38) ? 100 : 101 };
+  });
+  assert.equal(choice.wrap, 'word', 'a small size gain must not hyphenate ordinary words');
+  assert.equal(choice.size, 30, 'keep the largest whole-word setting');
+  assert.deepEqual(charSizes, [], 'a readable whole-word fit never measures character breaks');
+});
+
+test('Doctors stays whole in a narrow room when it fits at a readable size', async () => {
+  const charSizes: number[] = [];
+  const choice = await renderer.chooseTextFit(80, 100, 49, false, async (size, wrap) => {
+    if (wrap === 'word-char') charSizes.push(size);
+    return { width: 80, height: size <= (wrap === 'word' ? 18 : 26) ? 100 : 101 };
+  });
+  assert.equal(choice.wrap, 'word', 'Doctors… must not break just to gain more size');
+  assert.equal(choice.size, 18);
+  assert.equal(choice.fits, true);
+  assert.deepEqual(charSizes, [], 'whole words at or above R = 15 stop the search');
+});
+
+test('an overlong word breaks only when the broken setting is readable', async () => {
+  for (const charLimit of [20, 14]) {
+    const choice = await renderer.chooseTextFit(80, 100, 49, false, async (size, wrap) => ({
+      width: 80, height: size <= (wrap === 'word' ? 10 : charLimit) ? 100 : 101,
+    }));
+    assert.equal(choice.wrap, charLimit === 20 ? 'word-char' : 'word', `broken size limit ${charLimit}, R = 15`);
+    assert.equal(choice.size, charLimit === 20 ? 20 : 10);
+    assert.equal(choice.fits, true);
+  }
+});
+
+test('unreadable character breaks use the size-nine fallback when no whole word fits', async () => {
+  const choice = await renderer.chooseTextFit(80, 100, 49, false, async (size, wrap) => ({
+    width: wrap === 'word' ? 81 : 80, height: size <= 14 ? 100 : 101, mode: wrap, size,
+  }));
+  assert.equal(choice.fits, false, 'no whole-word fit or readable broken setting exists');
+  assert.equal(choice.wrap, 'word-char');
+  assert.equal(choice.size, 9);
+  assert.equal(choice.measured.mode, 'word-char', 'the fallback bitmap uses its reported wrapping');
+  assert.equal(choice.measured.size, 9);
+});
+
+test('a padded letter size does not prevent an unscaled fit at nine pixels', async () => {
+  const choice = await renderer.chooseTextFit(100, 100, 180, false, async (size) => ({
+    width: 100, height: size <= 9 ? 100 : 101,
+  }));
+  assert.equal(choice.size, 9);
+  assert.equal(choice.fits, true, 'size nine fits without scaling, regardless of the padded original letter size');
 });
 

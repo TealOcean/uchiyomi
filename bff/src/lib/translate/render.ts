@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { existsSync } from 'node:fs';
 import sharp from 'sharp';
 
 /**
@@ -18,7 +19,7 @@ import sharp from 'sharp';
  * Bumped when the drawing changes: it is part of a translated page's image-cache key (routes/images.ts), so a copy drawn
  * by an older version is not served as current. The translations themselves are kept (pages.ts PIPELINE_VERSION).
  */
-export const RENDER_VERSION = 1;
+export const RENDER_VERSION = 2;
 
 export interface Region {
   box: [number, number, number, number];
@@ -31,10 +32,10 @@ export interface Region {
 
 /** Fonts in the download's fonts/ folder, by the target language's script. */
 const FONTS = {
-  latin: ['ComicNeue-Bold.ttf', 'Comic Neue Bold'],
-  any: ['NotoSans.ttf', 'Noto Sans Bold'],
-  arabic: ['NotoSansArabic.ttf', 'Noto Sans Arabic Bold'],
-  cjk: ['NotoSansSC.ttf', 'Noto Sans SC Bold'],
+  latin: ['ComicNeue-Bold.ttf', 'Comic Neue, Noto Sans, Noto Sans SC Bold'],
+  any: ['NotoSans.ttf', 'Noto Sans, Noto Sans SC Bold'],
+  arabic: ['NotoSansArabic.ttf', 'Noto Sans Arabic, Noto Sans, Noto Sans SC Bold'],
+  cjk: ['NotoSansSC.ttf', 'Noto Sans SC, Noto Sans Bold'],
 } as const;
 const fontFor = (lang: string) => {
   const b = lang.toLowerCase().split(/[-_]/)[0];
@@ -44,6 +45,40 @@ const fontFor = (lang: string) => {
   return FONTS.latin;
 };
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+const fontRegistrations = new Map<string, Promise<void>>();
+/** Pango only sees pack fallbacks after fontfile has registered them; Comic Neue alone left hearts in missing-glyph boxes. */
+function registerFonts(fontDir: string): Promise<void> {
+  const dir = path.resolve(fontDir);
+  let registration = fontRegistrations.get(dir);
+  if (!registration) {
+    registration = (async () => {
+      for (const [file, font] of Object.values(FONTS)) {
+        const fontfile = path.join(dir, file);
+        if (!existsSync(fontfile)) continue;
+        await sharp({ text: { text: '.', font: `${font} 8`, fontfile, rgba: true } }).png().toBuffer();
+      }
+    })();
+    fontRegistrations.set(dir, registration);
+    registration.catch(() => fontRegistrations.delete(dir));
+  }
+  return registration;
+}
+
+/**
+ * No pack font covers emoji, variation selectors or joiners, so they are omitted instead of drawing missing-glyph boxes.
+ * Only the emoji blocks (U+1F000\u2013U+1FAFF) go: CJK Extension B and later sit above them, and Japanese uses some (\ud842\udf9f).
+ */
+export function prepareTranslation(text: string, lang: string): string {
+  const emoji = (c: string) => { const p = c.codePointAt(0)!; return p >= 0x1f000 && p <= 0x1faff; };
+  let prepared = [...text].filter((c) => !emoji(c) && c !== '\ufe0f' && c !== '\u200d').join('');
+  if (fontFor(lang) !== FONTS.cjk) {
+    const punctuation: Record<string, string> = { '「': '“', '」': '”', '『': '‘', '』': '’', '〜': '~', '、': ',', '。': '.' };
+    prepared = prepared.replace(/[\uff01-\uff5e]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+      .replace(/\u3000/g, ' ').replace(/[「」『』〜、。]/g, (c) => punctuation[c]);
+  }
+  return prepared;
+}
 
 interface Px { data: Buffer; W: number; H: number }
 const lum = (d: Buffer, i: number) => 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
@@ -78,34 +113,40 @@ interface Mask {
  * bubble with two lobes is wider still (10-19, a page of ja raws: a window the size of the column read three of seven
  * bubbles as open, and left them untranslated). Capped at 60% of the page.
  */
-function bubbleMask(px: Px, box: Region['box'], bg: [number, number, number], texts: Region['box'][]): Mask | null {
+function bubbleMask(px: Px, box: Region['box'], bg: [number, number, number], texts: Region['box'][], letter: number): Mask | null {
   const bw = box[2] - box[0], bh = box[3] - box[1];
   const cap = Math.max(px.W, px.H) * 0.6;
   for (let g = Math.max(bw, bh) * 1.5; ; g *= 2) {
     const gg = Math.round(Math.min(g, cap));
-    const m = maskIn(px, box, bg, Math.max(bw, gg), Math.max(bh, gg), texts);
+    const m = maskIn(px, box, bg, Math.max(bw, gg), Math.max(bh, gg), texts, letter);
     if (m !== 'leak') return m;
     // Compare rounded values: a fractional cap rounded down is otherwise unreachable.
     if (gg >= Math.round(cap)) return null;
   }
 }
 
-function maskIn(px: Px, box: Region['box'], bg: [number, number, number], gx: number, gy: number, texts: Region['box'][]): Mask | 'leak' | null {
+function maskIn(px: Px, box: Region['box'], bg: [number, number, number], gx: number, gy: number, texts: Region['box'][], letter: number): Mask | 'leak' | null {
   const wx0 = Math.max(0, box[0] - gx), wy0 = Math.max(0, box[1] - gy), wx1 = Math.min(px.W, box[2] + gx), wy1 = Math.min(px.H, box[3] + gy);
   const w = wx1 - wx0, h = wy1 - wy0;
   const like = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) like[y * w + x] = dist(px.data, ((wy0 + y) * px.W + (wx0 + x)) * 3, bg) < LIKE ? 1 : 0;
   }
-  // 1. the bubble's own colour, reached from the text's box
+  // 1. The region box carries the detector's unclip padding, which can cross a tight outline; the inset removes about
+  // that padding. Seed every matching core pixel so a Japanese glyph's closed white counter is not the whole bubble.
   const fill = new Uint8Array(w * h);
   const stack: number[] = [];
-  for (let y = box[1] - wy0; y < box[3] - wy0; y++) {
-    for (let x = box[0] - wx0; x < box[2] - wx0; x++) {
-      const k = y * w + x;
-      if (like[k] && !fill[k]) { fill[k] = 1; stack.push(k); }
+  const seed = (sx: number, sy: number) => {
+    for (let y = box[1] + sy - wy0; y < box[3] - sy - wy0; y++) {
+      for (let x = box[0] + sx - wx0; x < box[2] - sx - wx0; x++) {
+        const k = y * w + x;
+        if (like[k]) { fill[k] = 1; stack.push(k); }
+      }
     }
-  }
+  };
+  const inset = Math.max(0, Math.round(0.3 * letter));
+  seed(Math.min(inset, Math.floor((box[2] - box[0] - 4) / 2)), Math.min(inset, Math.floor((box[3] - box[1] - 4) / 2)));
+  if (!stack.length) seed(0, 0);
   let edge = 0;
   while (stack.length) {
     const k = stack.pop()!, x = k % w, y = (k / w) | 0;
@@ -163,46 +204,88 @@ function maskIn(px: Px, box: Region['box'], bg: [number, number, number], gx: nu
   return { inside, x0: wx0, y0: wy0, w, h, bounds: [wx0 + mx0, wy0 + my0, wx0 + mx1 + 1, wy0 + my1 + 1] as Region['box'], cx: wx0 + sx / n, cy: wy0 + sy / n };
 }
 
-/**
- * Where the translation goes in a bubble: the largest rectangle shaped like the bubble's bounds, centred on its middle,
- * that lies wholly inside it. A fixed share of the bounds poked out of round and cloud-shaped bubbles at the corners,
- * and the first or last line ran into the outline.
- */
+/** Every pixel of a text room must stay inside the mask; cloud-shaped outlines can bend between sampled corners. */
+function insideRect(m: Mask, [x0, y0, x1, y1]: Region['box']): boolean {
+  if (x0 < m.x0 || y0 < m.y0 || x1 > m.x0 + m.w || y1 > m.y0 + m.h) return false;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    if (!m.inside[(y - m.y0) * m.w + x - m.x0]) return false;
+  }
+  return x1 > x0 && y1 > y0;
+}
+
+/** The original aspect-preserving room, with corners kept inside the bubble's outline. */
 function innerRect(m: Mask): Region['box'] {
   const bw = m.bounds[2] - m.bounds[0], bh = m.bounds[3] - m.bounds[1];
-  const at = (x: number, y: number) => {
-    const lx = Math.round(x) - m.x0, ly = Math.round(y) - m.y0;
-    return lx >= 0 && ly >= 0 && lx < m.w && ly < m.h && m.inside[ly * m.w + lx] === 1;
-  };
   for (let s = 0.9; s > 0.25; s -= 0.05) {
-    const x0 = m.cx - (bw * s) / 2, x1 = m.cx + (bw * s) / 2, y0 = m.cy - (bh * s) / 2, y1 = m.cy + (bh * s) / 2;
-    const step = Math.max(1, Math.min(bw, bh) * s / 48);
-    let ok = true;
-    for (let x = x0; x <= x1 && ok; x += step) ok = at(x, y0) && at(x, y1);
-    for (let y = y0; y <= y1 && ok; y += step) ok = at(x0, y) && at(x1, y);
-    if (ok) return [Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1)];
+    const box: Region['box'] = [Math.round(m.cx - bw * s / 2), Math.round(m.cy - bh * s / 2),
+      Math.round(m.cx + bw * s / 2), Math.round(m.cy + bh * s / 2)];
+    if (insideRect(m, box)) return box;
   }
-  return [Math.round(m.cx - bw * 0.12), Math.round(m.cy - bh * 0.12), Math.round(m.cx + bw * 0.12), Math.round(m.cy + bh * 0.12)];
+  return centredRect(m, bw / bh);
+}
+
+/** Tall Japanese bubbles left English too narrow; also try the largest square and wide rooms about the same middle. */
+function centredRect(m: Mask, aspect: number): Region['box'] {
+  const bw = m.bounds[2] - m.bounds[0], bh = m.bounds[3] - m.bounds[1];
+  let lo = 1, hi = Math.floor(Math.min(bw, bh * aspect));
+  let best: Region['box'] = [Math.round(m.cx), Math.round(m.cy), Math.round(m.cx), Math.round(m.cy)];
+  while (lo <= hi) {
+    const w = (lo + hi) >> 1, h = Math.max(1, Math.round(w / aspect));
+    const x0 = Math.round(m.cx - w / 2), y0 = Math.round(m.cy - h / 2);
+    const box: Region['box'] = [x0, y0, x0 + w, y0 + h];
+    if (insideRect(m, box)) { best = box; lo = w + 1; } else hi = w - 1;
+  }
+  return best;
 }
 
 /**
- * The translation set in a w x h room: as big as the original lettering (never bigger, so a short "Ah..." does not fill
- * its bubble), smaller step by step until it fits, and scaled down as a last resort rather than spilling over.
+ * The largest integer lettering that fits. A floor based on padded OCR thickness scaled large scans into thin strips,
+ * so the search goes down to nine. Words stay whole whenever they fit at a readable size: letting a break win on size
+ * alone hyphenated short words in narrow bubbles ("Do-cto-rs…", Black Jack ni Yoroshiku vol. 1 p. 28), which a letterer
+ * never does. Only a word too wide to sit whole at that size (a long name, a run of digits) is broken.
  */
-async function fitText(text: string, dark: boolean, font: string, fontfile: string, w: number, h: number, letter: number, cjk: boolean) {
-  const markup = `<span foreground="${dark ? 'white' : 'black'}">${esc(text)}</span>`;
-  let size = Math.max(9, Math.min(Math.round(letter * 0.9), Math.round(h * 0.6)));
-  for (let i = 0; i < 10; i++) {
-    const t = await sharp({ text: { text: markup, font: `${font} ${size}`, fontfile, width: w, dpi: 72, align: 'centre', wrap: cjk ? 'char' : 'word', rgba: true } })
-      .png().toBuffer({ resolveWithObject: true });
-    if (t.info.height <= h && t.info.width <= w) return t;
-    if (size <= 9) {
-      const fit = await sharp(t.data).resize({ width: w, height: h, fit: 'inside' }).png().toBuffer({ resolveWithObject: true });
-      return fit;
+export async function chooseTextFit<T extends { width: number; height: number }>(
+  w: number, h: number, letter: number, cjk: boolean,
+  measure: (size: number, wrap: 'word' | 'word-char' | 'char') => Promise<T>,
+) {
+  const floor = 9;
+  const cap = Math.max(floor, Math.min(Math.round(letter * 0.9), Math.round(h * 0.6)));
+  const search = async (mode: 'word' | 'word-char' | 'char', min: number) => {
+    let lo = min, hi = cap;
+    let best: { measured: T; size: number; wrap: typeof mode; fits: boolean } | undefined;
+    while (lo <= hi) {
+      const size = Math.floor((lo + hi) / 2);
+      const t = await measure(size, mode);
+      if (t.height <= h && t.width <= w) {
+        best = { measured: t, size, wrap: mode, fits: true }; lo = size + 1;
+      } else hi = size - 1;
     }
-    size = Math.max(9, Math.floor(size * 0.85));
-  }
-  return null;
+    return best;
+  };
+  const fallback = async (mode: 'word-char' | 'char') => ({ measured: await measure(floor, mode), size: floor, wrap: mode, fits: false });
+  if (cjk) return await search('char', floor) ?? fallback('char');
+  // About the original glyph height: `letter` is the padded line thickness, roughly 2.6 times the glyph.
+  const readable = Math.max(12, Math.round(letter * 0.3));
+  const word = await search('word', floor);
+  if (word && word.size >= readable) return word;
+  return await search('word-char', readable) ?? word ?? fallback('word-char');
+}
+
+async function fitText(text: string, dark: boolean, font: string, w: number, h: number, letter: number, cjk: boolean) {
+  const markup = `<span foreground="${dark ? 'white' : 'black'}">${esc(text)}</span>`;
+  // Pango's word wrap can draw a line a pixel wider than the width it was given (353 px for 352 at some sizes, Black Jack
+  // ni Yoroshiku vol. 1 p. 31). Such a size counted as not fitting, and since fitting is then not monotonic, the search
+  // settled on a far smaller size. Laying out a little narrower than the room keeps that overhang inside it.
+  const layout = Math.max(1, Math.floor(w * 0.96));
+  const choice = await chooseTextFit(w, h, letter, cjk, async (size, wrap) => {
+    const t = await sharp({ text: { text: markup, font: `${font} ${size}`, width: layout, dpi: 72,
+      align: 'centre', wrap, rgba: true } }).png().toBuffer({ resolveWithObject: true });
+    return { ...t, width: t.info.width, height: t.info.height };
+  });
+  const t = choice.measured;
+  if (choice.fits) return { ...t, size: choice.size, fits: true };
+  const fit = await sharp(t.data).resize({ width: w, height: h, fit: 'inside' }).png().toBuffer({ resolveWithObject: true });
+  return { ...fit, size: choice.size, fits: false };
 }
 
 /** How much two boxes overlap: the shared area over the smaller one's. */
@@ -218,24 +301,24 @@ const middle = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1];
  * translations, in reading order. Returns bytes in the page's own format.
  */
 export async function renderPage(bytes: Buffer, regions: Region[], lang: string, fontDir: string): Promise<{ buffer: Buffer; contentType: string }> {
+  await registerFonts(fontDir);
   const meta = await sharp(bytes).metadata();
   const W = meta.width ?? 0, H = meta.height ?? 0;
   const data = await sharp(bytes).removeAlpha().toColourspace('srgb').raw().toBuffer();
   const px: Px = { data, W, H };
-  const [file, font] = fontFor(lang);
-  const fontfile = path.join(fontDir, file);
+  const [, font] = fontFor(lang);
   const cjk = fontFor(lang) === FONTS.cjk;
 
   // Each translated text, its colour, and its bubble when it is in one.
   type Spot = { r: Region; text: string; box: Region['box']; bg: ReturnType<typeof backgroundOf>; mask: Mask | null };
   const spots: Spot[] = [];
   for (const r of regions) {
-    const text = r.text.trim();
+    const text = prepareTranslation(r.text, lang).trim();
     if (!text) continue;
     const box = [Math.max(0, r.box[0]), Math.max(0, r.box[1]), Math.min(W, r.box[2]), Math.min(H, r.box[3])] as Region['box'];
     if (box[2] - box[0] < 6 || box[3] - box[1] < 6) continue;
     const bg = backgroundOf(px, box);
-    spots.push({ r, text, box, bg, mask: bubbleMask(px, box, bg.rgb, regions.map((x) => x.box)) });
+    spots.push({ r, text, box, bg, mask: bubbleMask(px, box, bg.rgb, regions.map((x) => x.box), r.letter) });
   }
   // Texts in one bubble are drawn as one, in reading order.
   const groups: Spot[][] = [];
@@ -249,7 +332,7 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
     const first = g[0];
     const text = g.map((s) => s.text).join(cjk ? '' : ' ');
     const letter = middle(g.map((s) => s.r.letter));
-    let area: Region['box'];
+    let areas: Region['box'][];
     if (first.mask) {
       const { mask, bg } = first;
       const ov = Buffer.alloc(mask.w * mask.h * 4);
@@ -258,23 +341,34 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
         ov[k * 4] = bg.rgb[0]; ov[k * 4 + 1] = bg.rgb[1]; ov[k * 4 + 2] = bg.rgb[2]; ov[k * 4 + 3] = 255;
       }
       comps.push({ input: ov, raw: { width: mask.w, height: mask.h, channels: 4 }, left: mask.x0, top: mask.y0 });
-      area = innerRect(mask);
+      areas = [innerRect(mask), centredRect(mask, 1), centredRect(mask, 1.5)];
     } else {
       // Not in a closed bubble: a caption or a sound effect drawn on the art. A few characters (咚咚, ドン) are a sound
       // effect, left as drawn; anything longer is a caption, set in a rounded box.
       const { box, bg, r } = first;
       if ([...r.source.replace(/[\s.…!?！？。、~～-]/g, '')].length <= 3) continue;
       const pad = Math.round(Math.min(box[2] - box[0], box[3] - box[1]) * 0.12) + 4;
-      area = [Math.max(0, box[0] - pad), Math.max(0, box[1] - pad), Math.min(W, box[2] + pad), Math.min(H, box[3] + pad)];
+      const area: Region['box'] = [Math.max(0, box[0] - pad), Math.max(0, box[1] - pad), Math.min(W, box[2] + pad), Math.min(H, box[3] + pad)];
+      areas = [area];
       const aw = area[2] - area[0], ah = area[3] - area[1], rad = Math.round(Math.min(aw, ah) * 0.18);
       comps.push({ input: Buffer.from(`<svg width="${aw}" height="${ah}"><rect width="${aw}" height="${ah}" rx="${rad}" ry="${rad}" fill="rgb(${bg.rgb.join(',')})"/></svg>`), left: area[0], top: area[1] });
     }
-    const aw = area[2] - area[0], ah = area[3] - area[1];
-    const inner = Math.max(2, Math.round(Math.min(aw, ah) * 0.06));
-    if (aw - 2 * inner < 8 || ah - 2 * inner < 8) continue;
-    const t = await fitText(text, first.bg.dark, font, fontfile, aw - 2 * inner, ah - 2 * inner, letter, cjk);
-    if (!t) continue;
-    comps.push({ input: t.data, left: area[0] + Math.round((aw - t.info.width) / 2), top: area[1] + Math.round((ah - t.info.height) / 2) });
+    let chosen: { area: Region['box']; t: Awaited<ReturnType<typeof fitText>>; w: number; h: number } | undefined;
+    for (const area of areas) {
+      const aw = area[2] - area[0], ah = area[3] - area[1];
+      const inner = Math.max(2, Math.round(Math.min(aw, ah) * 0.06));
+      const w = aw - 2 * inner, h = ah - 2 * inner;
+      if (w < 8 || h < 8) continue;
+      const t = await fitText(text, first.bg.dark, font, w, h, letter, cjk);
+      const better = !chosen || (t.fits && !chosen.t.fits) || (t.fits === chosen.t.fits && (t.fits
+        ? t.size > chosen.t.size || (t.size === chosen.t.size && w * h > chosen.w * chosen.h)
+        : w > chosen.w || (w === chosen.w && w * h > chosen.w * chosen.h)));
+      if (better) chosen = { area, t, w, h };
+    }
+    if (!chosen) continue;
+    const { area, t } = chosen;
+    comps.push({ input: t.data, left: area[0] + Math.round((area[2] - area[0] - t.info.width) / 2),
+      top: area[1] + Math.round((area[3] - area[1] - t.info.height) / 2) });
   }
   const img = sharp(bytes).composite(comps);
   const fmt = meta.format === 'png' ? 'png' : meta.format === 'webp' ? 'webp' : 'jpeg';
