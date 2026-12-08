@@ -4,6 +4,7 @@
 // engine's download, so here sharp falls back to whatever it has: the tests count ink, they never read the letters.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import sharp from 'sharp';
 import { renderPage, type Region } from '../src/lib/translate/render';
 
@@ -35,6 +36,29 @@ async function ink(bytes: Buffer, [x0, y0, x1, y1]: [number, number, number, num
 
 const TEXT_BOX: Region['box'] = [130, 120, 270, 180];
 const region = (o: Partial<Region> = {}): Region => ({ box: TEXT_BOX, text: 'Hi', source: 'こんにちは世界', letter: 15, ...o });
+
+test('an open region returns when the page cap is fractional and rounds down', async () => {
+  const before = await sharp(Buffer.from(`<svg width="800" height="1122" xmlns="http://www.w3.org/2000/svg">
+    <rect width="800" height="1122" fill="white"/>
+    <rect x="663" y="394" width="70" height="20" fill="black"/>
+  </svg>`)).png().toBuffer();
+  const box: Region['box'] = [643, 374, 754, 518];
+  // Cap here is 1122 * 0.6 = 673.2; the window rounds to 673, so comparing it with the unrounded cap looped forever.
+  // A child-process timeout can interrupt that synchronous loop; an in-process test timeout cannot.
+  const rendered = spawnSync(process.execPath, ['--import', 'tsx', '--eval', `
+    const { readFileSync } = require('node:fs');
+    const { renderPage } = require(${JSON.stringify(require.resolve('../src/lib/translate/render'))});
+    renderPage(readFileSync(0), ${JSON.stringify([region({ box, source: 'ドン!', text: 'Boom!' })])}, 'en', ${JSON.stringify(NO_FONTS)})
+      .then(out => process.stdout.write(out.buffer))
+      .catch(err => { console.error(err); process.exitCode = 1; });
+  `], { input: before, timeout: 5000, killSignal: 'SIGKILL' });
+  assert.ifError(rendered.error);
+  assert.equal(rendered.status, 0, rendered.stderr.toString());
+  const meta = await sharp(rendered.stdout).metadata();
+  assert.deepEqual([meta.width, meta.height, meta.format], [800, 1122, 'png']);
+  assert.ok(await ink(before, box) > 1000, 'the original sound effect has ink');
+  assert.equal(await ink(rendered.stdout, box), await ink(before, box), 'an open sound effect is left as drawn');
+});
 
 test('a closed bubble is painted over in its own shape, its outline kept, and the translation set inside', async () => {
   const before = await page({ bubble: true });
