@@ -243,6 +243,7 @@ test('a library cannot be deleted while series still point at it', { skip }, asy
            VALUES ('s_l3','T!l','C','Comics/Manga/X',1,'manga')`);
   await assert.rejects(
     () => q(`DELETE FROM libraries WHERE id = 'manga'`),
-    /violates foreign key|still referenced/i,
+    // PostgreSQL 18 words a RESTRICT refusal "violates RESTRICT setting of foreign key constraint".
+    /violates (RESTRICT setting of )?foreign key|still referenced/i,
   );
 });
