@@ -151,6 +151,11 @@ test('drawing keeps CJK forms for Japanese and Chinese', () => {
   for (const lang of ['ja', 'zh-TW']) assert.equal(prepareTranslation('Ａ！　「愛」、。〜', lang), 'Ａ！　「愛」、。〜');
 });
 
+test('drawing keeps CJK Extension B ideographs, which sit above the emoji blocks', () => {
+  // 𠮟 (U+20B9F) is the standard Japanese 叱; a filter of everything from U+1F000 up dropped it.
+  for (const lang of ['ja', 'zh']) assert.equal(prepareTranslation('𠮟る𩸽', lang), '𠮟る𩸽');
+});
+
 test('drawing drops unsupported emoji and joiners but keeps supported hearts and music', () => {
   for (const lang of ['en', 'ja', 'zh']) assert.equal(prepareTranslation('♥♡♪☆★❤️👩‍👩‍👧‍👦🀀', lang), '♥♡♪☆★❤');
 });
