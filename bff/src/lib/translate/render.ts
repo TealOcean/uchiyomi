@@ -85,7 +85,8 @@ function bubbleMask(px: Px, box: Region['box'], bg: [number, number, number], te
     const gg = Math.round(Math.min(g, cap));
     const m = maskIn(px, box, bg, Math.max(bw, gg), Math.max(bh, gg), texts);
     if (m !== 'leak') return m;
-    if (gg >= cap) return null;
+    // Compare rounded values: a fractional cap rounded down is otherwise unreachable.
+    if (gg >= Math.round(cap)) return null;
   }
 }
 
