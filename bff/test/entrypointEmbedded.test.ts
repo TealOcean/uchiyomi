@@ -28,13 +28,13 @@ function sandbox() {
     chmodSync(join(bin, name), 0o755);
   };
   fake('pg_ctl', `case " $* " in
-  *" --version "*) echo "pg_ctl (PostgreSQL) 16.15"; exit 0;;
+  *" --version "*) echo "pg_ctl (PostgreSQL) 18.1"; exit 0;;
   *" start "*)  [ -f "$FAKE_PG_REFUSE_START" ] && exit 1; touch "$PGDATA/postmaster.pid"; exit 0;;
   *" status "*) [ -f "$PGDATA/postmaster.pid" ] && exit 0 || exit 3;;
   *" stop "*)   rm -f "$PGDATA/postmaster.pid"; exit 0;;
 esac; exit 0`);
   // initdb records what it saw of the user lookup: the real one refuses a uid with no passwd entry.
-  fake('initdb', `env | grep -E '^(LD_PRELOAD|NSS_WRAPPER_PASSWD)=' > "$FAKELOG.initdb.env"; mkdir -p "$PGDATA" && echo 16 > "$PGDATA/PG_VERSION"`);
+  fake('initdb', `env | grep -E '^(LD_PRELOAD|NSS_WRAPPER_PASSWD)=' > "$FAKELOG.initdb.env"; mkdir -p "$PGDATA" && echo 18 > "$PGDATA/PG_VERSION"`);
   fake('psql', `[ -f "$PGDATA/.dbcreated" ] && echo 1 || echo ""`);
   fake('createdb', `touch "$PGDATA/.dbcreated"`);
   fake('pg_isready', 'exit 0');
@@ -172,12 +172,12 @@ test('a second start finds the data directory and does not initdb again', async 
 
 test('a data directory from another major is refused, with the upgrade path named', async () => {
   const sb = sandbox();
-  mkdirSync(sb.pgdata, { recursive: true }); writeFileSync(join(sb.pgdata, 'PG_VERSION'), '15\n');
+  mkdirSync(sb.pgdata, { recursive: true }); writeFileSync(join(sb.pgdata, 'PG_VERSION'), '16\n');
   const r = await run(sb, { DATABASE_URL: undefined });
-  // Reintroduce by deleting the guard: Postgres 16 crash-loops on a 15 directory with an error nobody
+  // Reintroduce by deleting the guard: Postgres 18 crash-loops on a 16 directory with an error nobody
   // should have to decode from `docker logs`, and nothing says where the upgrade path is written down.
-  assert.notEqual(r.code, 0, 'a 15 data directory was opened by a 16 server');
-  assert.match(r.err, /Postgres 15/); assert.match(r.err, /Postgres 16/);
+  assert.notEqual(r.code, 0, 'a 16 data directory was opened by an 18 server');
+  assert.match(r.err, /Postgres 16/); assert.match(r.err, /Postgres 18/);
   assert.match(r.err, /MIGRATING\.md#postgres-upgrade/, 'the refusal must say where the upgrade is documented');
   assert.ok(!r.calls.some((c) => /^pg_ctl .* start/.test(c)), 'the server was started anyway');
   assert.ok(!r.calls.some((c) => c.startsWith('app')), 'the app was started against a database that cannot open');

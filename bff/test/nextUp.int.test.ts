@@ -20,7 +20,7 @@ if (DSN) {
 const skip = DSN ? false : 'set TEST_DATABASE_URL to run';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const webpush = require('web-push');
+const webpush = require('../src/lib/webPush');
 const realSend = webpush.sendNotification;
 let sent: string[] = [];
 const KEYS = { p256dh: 'BOtgYHT5o5gH3bVJx0bY8Ul0O3YQe1lEw7xT7X5Ch6S8vT2H1x0l1Ywq4bU0pQ3j8y0ZbVQwvV2K9Jq4Y8p6Q0E', auth: 'c2VjcmV0LWF1dGgtMTIzNA' };

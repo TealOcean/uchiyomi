@@ -21,7 +21,7 @@ container starts a Postgres of its own. An existing install never drifts into th
 
 ## One container, no database container
 
-Leave `DATABASE_URL` unset and the entrypoint runs Postgres 16 inside the container: data in `/data/pg` (the
+Leave `DATABASE_URL` unset and the entrypoint runs Postgres 18 inside the container: data in `/data/pg` (the
 `uchiyomi_data` volume), a unix socket only -- there is no network listener, so nothing outside the
 container can reach it and there is no password to manage -- and the app pointed at it before it starts.
 Postgres logs into the container log alongside the app's. On `docker stop` the app finishes what it is
@@ -56,7 +56,7 @@ docker compose -f docker-compose.external-db.yml down
 # 3. take the one-container file and start it once, so the embedded database is initialised
 curl -O https://raw.githubusercontent.com/AngeloSha/uchiyomi/main/deploy/docker-compose.yml
 docker compose up -d
-docker compose logs uchiyomi | grep -m1 'embedded Postgres'     # "starting embedded Postgres 16"
+docker compose logs uchiyomi | grep -m1 'embedded Postgres'     # "starting embedded Postgres 18"
 
 # 4. restore into it, over the socket, then restart so the app sees your data
 gunzip -c uchiyomi.sql.gz | docker compose exec -T uchiyomi \
@@ -83,11 +83,11 @@ docker compose -f docker-compose.external-db.yml up -d
 
 ## Postgres upgrade
 
-The image pins one Postgres major (16 today). A data directory written by a different major cannot be
+The image pins one Postgres major (18 today). A data directory written by a different major cannot be
 opened by it, and rather than crash-loop on Postgres's own error the entrypoint refuses to start and prints:
 
 ```
-the database in /data/pg is Postgres 16 and this image ships Postgres 17.
+the database in /data/pg is Postgres 16 and this image ships Postgres 18.
   It needs upgrading before it can be opened: see docs/MIGRATING.md#postgres-upgrade.
 ```
 

@@ -22,7 +22,7 @@ if (DSN) {
 const skip = DSN ? false : 'set TEST_DATABASE_URL to run';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const webpush = require('web-push');
+const webpush = require('../src/lib/webPush');
 const realSend = webpush.sendNotification;
 let sent: Array<{ endpoint: string; body: string }> = [];
 let q: any, pool: any, app: any, push: typeof import('../src/lib/push');
