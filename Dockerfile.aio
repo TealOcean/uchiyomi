@@ -22,7 +22,7 @@
 # version to install, so it is pinned to 0.0.0 here, and the installs stay cached until a dependency really
 # changes. The real files still land on top (COPY web/ ./, COPY bff/ ./, and the runtime's own COPY after
 # its install), so the app still reports the right version. buildCache.test.ts holds the line.
-FROM node:24-alpine3.24 AS pkgs
+FROM node:26-alpine3.25 AS pkgs
 WORKDIR /p
 COPY web/package.json web/package-lock.json* web/
 COPY bff/package.json bff/package-lock.json* bff/
@@ -30,7 +30,7 @@ RUN node -e 'const fs = require("fs"); for (const f of process.argv.slice(1)) { 
       web/package.json web/package-lock.json bff/package.json bff/package-lock.json
 
 # ---------- web: the static export ----------
-FROM node:24-alpine3.24 AS web
+FROM node:26-alpine3.25 AS web
 WORKDIR /w
 COPY --from=pkgs /p/web/ ./
 RUN npm ci --no-audit --no-fund 2>/dev/null || npm install --no-audit --no-fund
@@ -38,7 +38,7 @@ COPY web/ ./
 RUN npm run build
 
 # ---------- api: compile ----------
-FROM node:24-alpine3.24 AS api
+FROM node:26-alpine3.25 AS api
 WORKDIR /app
 COPY --from=pkgs /p/bff/ ./
 RUN npm ci --no-audit --no-fund 2>/dev/null || npm install --no-audit --no-fund
@@ -46,7 +46,7 @@ COPY bff/ ./
 RUN npm run build
 
 # ---------- runtime ----------
-FROM node:24-alpine3.24 AS runtime
+FROM node:26-alpine3.25 AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 
@@ -55,21 +55,21 @@ ENV NODE_ENV=production
 # image runs fine until the first page is served, then fails with EACCES on mkdir /cache -- the reader shows
 # blank pages and nothing else looks wrong. The entrypoint only chowns directories that are already there.
 #
-# postgresql16-client supplies pg_dump for the built-in backup task, exactly as bff/Dockerfile installs it.
+# postgresql18-client supplies pg_dump for the built-in backup task, exactly as bff/Dockerfile installs it.
 # It was missing here from the day this file was written (v0.9.0, v0.9.1), and the backup task does not fail
 # loudly without it: spawn() reports ENOENT, but the gzip stream has already been opened, so what lands on
 # disk is a 20-byte empty archive in a directory that looks like a backup. aioParity.test.ts now holds the
 # line, because "the split image did this and the single one quietly stopped" is the whole class of bug that
 # file exists for.
 #
-# postgresql16 (the server, 14 MiB) is what embedded mode runs; the same major as the client on purpose, and
+# postgresql18 (the embedded server) is what embedded mode runs; the same major as the client on purpose, and
 # aioParity.test.ts checks they agree, because pg_dump from a newer major writes archives an older server
 # cannot restore. nss_wrapper (23 KB) is for the uid Postgres runs as: initdb refuses a uid with no passwd
 # entry, and a container started with `user:` has exactly that; the official postgres image uses the same
 # library for the same reason. (With PUID the entrypoint adds a real entry instead and never needs it.) /data and /run/postgresql exist and are owned up front for the same reason the other
 # volumes are: a named volume is seeded from the image directory, and a missing one becomes a root-owned
 # mountpoint the app cannot write.
-RUN apk add --no-cache su-exec tini postgresql16 postgresql16-client nss_wrapper \
+RUN apk add --no-cache su-exec tini postgresql18 postgresql18-client nss_wrapper \
  && addgroup -g 10002 -S yomi \
  && adduser -u 10002 -S -G yomi yomi \
  && mkdir -p /cache /backups /config /library-dl /library /sources /data /run/postgresql \

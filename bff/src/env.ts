@@ -49,7 +49,7 @@ function ensureVapidKeys(): { publicKey: string; privateKey: string } | null {
       if (j?.publicKey && j?.privateKey) return j;
     }
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const keys = require('web-push').generateVAPIDKeys();
+    const keys = require('./lib/webPush').generateVAPIDKeys();
     mkdirSync(dir, { recursive: true });
     writeFileSync(file, JSON.stringify(keys), { mode: 0o600 });
     return keys;

@@ -1,5 +1,5 @@
 // Web Push (VAPID) notifications for new chapters. No-ops gracefully when VAPID keys aren't configured.
-const webpush = require('web-push');
+const webpush = require('./webPush');
 import { parse as legacyUrlParse } from 'node:url';
 import { q } from './db';
 import { env } from '../env';
@@ -26,7 +26,7 @@ export function vapidPublicKey(): string { return env.VAPID_PUBLIC_KEY; }
  * and only a host on the public internet (ssrfGuard.assertPublicHost). Checked when it is stored AND before every send:
  * DNS can change in between, and rows saved before this check existed are still in the table.
  *
- * web-push dials what the legacy url.parse() reads, which is not always what WHATWG URL reads: https://2130706433/,
+ * web-push 4 dials what WHATWG URL reads. Keep refusing disagreement with legacy url.parse() too: https://2130706433/,
  * https://127.1/ and https://0x7f.1/ are 127.0.0.1 to the one and a bare name to the other. An endpoint the two
  * parsers disagree on is refused, so the host that is checked is the host that is dialled. Reintroduce by removing the
  * call in saveSubscription: pushGuards.int.test.ts subscribes a loopback endpoint with 200.

@@ -322,13 +322,17 @@ test('the Komga-compatible API: credentials, the session cookie, and what a view
       // Reintroduce by dropping the peek and the count in the hook: the eleventh is a 401 like the first ten.
       const from = (ip: string, headers: Record<string, string>) => app.inject({ method: 'GET', url: '/api/v1/libraries', headers, remoteAddress: ip });
       const IP = '203.0.113.9', ELSEWHERE = '203.0.113.10';
-      for (let i = 1; i <= 10; i++) {
+      for (let i = 1; i <= 9; i++) {
         assert.equal((await from(IP, key('uy_nonsense'))).statusCode, 401, `bad key ${i} of 10 is still a 401`);
       }
-      // Ten failures spent: a good key still works (good keys never count), and a request with no credential
-      // is still the extension's ordinary first 401, not a 429 -- neither is a guess.
+      // Under budget a good key works (good keys never count), and a request with no credential is the
+      // extension's ordinary first 401, not a 429 -- neither is a guess.
       assert.equal((await from(IP, key(tok.read))).statusCode, 200);
       assert.equal((await from(IP, {})).statusCode, 401);
+      assert.equal((await from(IP, key('uy_nonsense'))).statusCode, 401, 'bad key 10 of 10 is still a 401');
+      // Fork: @fastify/rate-limit 11.3.0 (a security release) has a peek report the limit as reached once the count
+      // equals max, so with ten failures spent every presented key is refused, the good one included (below).
+      assert.equal((await from(IP, {})).statusCode, 401, 'no credential is never a guess, even over budget');
       const eleventh = await from(IP, key('uy_nonsense'));
       assert.equal(eleventh.statusCode, 429, 'the eleventh bad key');
       assert.deepEqual(eleventh.json(), { error: 'too_many_requests', message: 'Too many failed API keys from this address. Try again in a few minutes.' });
