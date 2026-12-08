@@ -65,9 +65,13 @@ function registerFonts(fontDir: string): Promise<void> {
   return registration;
 }
 
-/** No pack font covers emoji, variation selectors or joiners, so they are omitted instead of drawing missing-glyph boxes. */
+/**
+ * No pack font covers emoji, variation selectors or joiners, so they are omitted instead of drawing missing-glyph boxes.
+ * Only the emoji blocks (U+1F000\u2013U+1FAFF) go: CJK Extension B and later sit above them, and Japanese uses some (\ud842\udf9f).
+ */
 export function prepareTranslation(text: string, lang: string): string {
-  let prepared = [...text].filter((c) => c.codePointAt(0)! < 0x1f000 && c !== '\ufe0f' && c !== '\u200d').join('');
+  const emoji = (c: string) => { const p = c.codePointAt(0)!; return p >= 0x1f000 && p <= 0x1faff; };
+  let prepared = [...text].filter((c) => !emoji(c) && c !== '\ufe0f' && c !== '\u200d').join('');
   if (fontFor(lang) !== FONTS.cjk) {
     const punctuation: Record<string, string> = { '「': '“', '」': '”', '『': '‘', '』': '’', '〜': '~', '、': ',', '。': '.' };
     prepared = prepared.replace(/[\uff01-\uff5e]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
