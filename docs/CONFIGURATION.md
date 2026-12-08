@@ -77,7 +77,7 @@ The ones worth knowing:
   each run of *Delete read chapters*, how many read chapters are due and how many each of its rules keeps, with a few
   by title: lines that start `[cleanup]`. A value it does not know means the default.
 - **Database** — `DATABASE_URL`, on the app container. **Unset** (the shipped one-container file leaves it
-  unset on purpose): the container runs its own Postgres 16 in `/data/pg` (the `uchiyomi_data` volume), on a
+  unset on purpose): the container runs its own Postgres 18 in `/data/pg` (the `uchiyomi_data` volume), on a
   unix socket only — no network listener, no password — and the nightly task dumps it into `/backups` like
   any other. **Set**: the same image talks to the Postgres you name instead, and starts none of its own;
   [`deploy/docker-compose.external-db.yml`](../deploy/docker-compose.external-db.yml) is that layout ready
