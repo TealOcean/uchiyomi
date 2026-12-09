@@ -755,5 +755,6 @@ stop after 10 minutes without a page.
 | `TRANSLATE_THREADS` | half the CPUs | CPU threads the model uses. The OCR uses at most 4. |
 | `TRANSLATE_MODEL` | by memory | `large` or `small`, to pick the model yourself. |
 | `TRANSLATE_ENGINE_URL` | none | Translate with a llama.cpp server you already run (a machine with a graphics card, say) instead of downloading a model. Download then fetches only the engine pack, for the OCR and the fonts. |
+| `TRANSLATE_ENGINE_VISION` | `false` | With `TRANSLATE_ENGINE_URL`, show the server the page when the OCR looks unreliable, only for a model that takes images (such as a vision model behind an OpenAI-compatible API); a refused image falls back to text only. |
 
 Not in Uchiyomi Desktop yet: its server runs inside the app, where the engine's processes cannot.
