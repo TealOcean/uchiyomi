@@ -95,3 +95,14 @@ def test_wrapper_contains_artifacts_and_restores_ray(tmp_path, ray_existed):
     if ray_existed:
         assert (home / ".ray/keep").exists()
     assert not (root / ".ray-created").exists()
+
+
+@pytest.mark.parametrize("module,offline", [("layout", "1"), ("fetch", "0")])
+def test_wrapper_keeps_models_offline_and_explicit_fetch_online(wrapper, module, offline):
+    _, root, env = wrapper
+    fake_uv = Path(env["PATH"].split(os.pathsep)[0]) / "uv"
+    fake_uv.write_text("#!/usr/bin/env python3\nimport os,pathlib\n"
+                       "(pathlib.Path(os.environ['VISION_BENCH_ROOT'])/'offline').write_text(os.environ['HF_HUB_OFFLINE'])\n")
+    result = subprocess.run(["bash", str(SCRIPT), module, "--help"], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert (root / "offline").read_text() == offline

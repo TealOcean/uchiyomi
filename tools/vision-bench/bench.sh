@@ -26,6 +26,7 @@ export UV_PROJECT_ENVIRONMENT="$VISION_BENCH_ROOT/venv"
 export UV_CACHE_DIR="$VISION_BENCH_ROOT/uv-cache"
 export HF_HOME="$VISION_BENCH_ROOT/hf"
 export HF_HUB_CACHE="$HF_HOME/hub"
+export HF_HUB_OFFLINE=1
 export TORCH_HOME="$VISION_BENCH_ROOT/torch"
 export TMPDIR="$VISION_BENCH_ROOT/tmp"
 export RAY_TMPDIR="$VISION_BENCH_ROOT/ray"
@@ -57,4 +58,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 module=$1
 shift
+# Fetch is the explicit controller-only network command. All inference is offline.
+if [[ "$module" == fetch ]]; then
+  export HF_HUB_OFFLINE=0
+fi
 uv run --project "$kit" python -B -m "vbench.$module" "$@"

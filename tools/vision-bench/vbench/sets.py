@@ -1,16 +1,87 @@
 """Build the private F reading set; persist portable JSONL manifests."""
 
+from __future__ import annotations
+
 import argparse
 import csv
 from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
 import re
+import shutil
 
 from PIL import Image
 
 READING_KINDS = {"caption", "speech", "sfx", "sign"}
 EXCLUDED_KINDS = {"noise", "mixed", "fragment"}
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def private_output(out: Path) -> Path:
+    """Refuse copyrighted material in the checkout, including via symlinks."""
+    from .fetch import bench_root
+    out = Path(out).resolve()
+    if out.is_relative_to(REPO_ROOT.resolve()):
+        raise ValueError("output must be outside the git worktree")
+    if not out.is_relative_to(bench_root()):
+        raise ValueError("output must be under VISION_BENCH_ROOT")
+    return out
+
+
+def jmb_rows(root: Path) -> list[dict]:
+    """Read only the evaluation styles and ratings selected by the plan."""
+    selected = []
+    seen = set()
+    for line in (Path(root) / "crops/metadata.jsonl").read_text().splitlines():
+        row = json.loads(line)
+        if (row["sol_role"] == "sfx" or row["visual_style"] == "printed"
+                or row["rating"] in {"e", "q"}):
+            continue
+        if row["visual_style"] not in {"handwritten", "decorative_font", "sfx_lettering"}:
+            continue
+        name = row["file_name"]
+        if Path(name).name != name or not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9]+", name) or name in seen:
+            raise ValueError("unsafe or duplicate JMB file_name")
+        seen.add(name)
+        _inside(Path(root), f"crops/{name}")
+        selected.append(row)
+    return selected
+
+
+def _write_manifest(crops: list[Crop], out: Path) -> None:
+    rows = []
+    for crop in crops:
+        row = asdict(crop)
+        row["image"] = crop.image.relative_to(out).as_posix()
+        rows.append(json.dumps(row, ensure_ascii=False) + "\n")
+    temporary = _inside(out, "crops.jsonl.tmp")
+    temporary.write_text("".join(rows))
+    temporary.replace(out / "crops.jsonl")
+
+
+def add_jmb(root: Path, out: Path) -> list[Crop]:
+    out = private_output(out)
+    root = Path(root)
+    selected = jmb_rows(root)
+    crops = []
+    for row in selected:
+        ident = "jmb-" + Path(row["file_name"]).stem
+        handwritten = row["visual_style"] == "handwritten"
+        source = _inside(root, "crops/" + row["file_name"])
+        with Image.open(source) as image:
+            if list(image.size) != row["crop_wh"]:
+                raise ValueError("JMB crop dimensions differ from metadata")
+        crops.append(Crop(ident, "jmb-handwritten" if handwritten else "jmb-stylized",
+                          "speech" if row["sol_role"] == "dialogue" else "caption",
+                          "plain" if handwritten else "stylized", row["text"], None, None,
+                          _inside(out, "crops/" + ident + source.suffix)))
+    existing = [c for c in load(out) if not c.set.startswith("jmb-")] if (out / "crops.jsonl").exists() else []
+    out.mkdir(parents=True, exist_ok=True)
+    for row, crop in zip(selected, crops):
+        crop.image.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(_inside(root, "crops/" + row["file_name"]), crop.image)
+    _write_manifest(existing + crops, out)
+    return crops
 
 
 @dataclass(frozen=True)
@@ -37,6 +108,7 @@ def _inside(root: Path, relative: str) -> Path:
 
 def build(caption_dir: Path, pages_dir: Path, out: Path) -> list[Crop]:
     caption_dir, pages_dir, out = map(Path, (caption_dir, pages_dir, out))
+    out = private_output(out)
     candidates = json.loads((caption_dir / "candidates.json").read_text())
     if not isinstance(candidates, list):
         raise ValueError("candidates.json must be an array of id/page/box records")
@@ -98,8 +170,8 @@ def load(out: Path) -> list[Crop]:
     seen = set()
     for line in (out / "crops.jsonl").read_text().splitlines():
         row = json.loads(line)
-        if row["id"] in seen or row["set"] != "f-bj1" or row["kind"] not in READING_KINDS or row["style"] not in {"plain", "stylized"}:
-            raise ValueError("duplicate or invalid F crop record")
+        if row["id"] in seen or row["set"] not in {"f-bj1", "jmb-handwritten", "jmb-stylized"} or row["kind"] not in READING_KINDS or row["style"] not in {"plain", "stylized"}:
+            raise ValueError("duplicate or invalid crop record")
         seen.add(row["id"])
         row["image"] = _inside(out, row["image"])
         if row["box"] is not None:

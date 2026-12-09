@@ -1,8 +1,8 @@
 # Vision benchmark kit
 
 Python 3.12 and uv utilities for the translated-page benchmark. This first slice
-provides verified model manifests, fetch/cleanup commands, the private F crop set,
-and Japanese exact/CER metrics. It does not run models or include JMangaBench.
+provides verified model manifests, fetch/cleanup commands, private reading sets,
+Japanese exact/CER metrics, layout runners and layout scoring.
 The base environment and tests never import model runtimes.
 
 Set `VISION_BENCH_ROOT` to a dedicated absolute directory outside the checkout.
@@ -103,3 +103,77 @@ their own children; no model downloads or model runtime imports are needed.
 The `models` optional extra holds the pinned ONNX, Torch and Ray runtimes plus
 transformers for later controller-run benchmarks. Do not install it for unit tests.
 The lockfile contains package SHA-256 hashes for reproducibility.
+
+## JMangaBench attribution and evaluation
+
+[JMangaBench Hard](https://huggingface.co/datasets/muscgab/JMangaBench_Hard),
+by muscgab, is licensed under **CC BY-NC-SA 4.0** and is **evaluation only;
+nothing from it is committed**. Images, crops and per-box text must stay under
+`VISION_BENCH_ROOT`, outside the git worktree. Both `sets.build` and `sets.add_jmb`
+refuse output inside the checkout (including through symlinks) or outside that root.
+Synthetic tests use invented text and generated images only.
+
+The dataset pin freezes its metadata JSONL. `bench.sh fetch jmangabench` verifies
+that metadata, excludes `sol_role == "sfx"`, `visual_style == "printed"`, and
+ratings `e` and `q`, and selects only `handwritten`, `decorative_font` and
+`sfx_lettering`. It fetches only those crops and checks each crop's byte size and
+SHA-256 against the Hub's per-file LFS metadata at the frozen revision. The generated
+`$VISION_BENCH_ROOT/jmb-selected.toml` records their hashes and sizes; retain it
+privately alongside the data. Missing hashes or any mismatch fail the fetch.
+`fetch.model_dir("jmangabench")` verifies both metadata and selected crops again.
+The dataset is stored in `$VISION_BENCH_ROOT/datasets/jmangabench`.
+
+`sets.add_jmb(dataset_dir, out)` appends JMB crops to an existing F manifest or
+creates a new one, replacing an existing JMB slice on repeated calls. It returns
+the JMB crops; `sets.load(out)` returns every set. Handwritten crops are
+`jmb-handwritten`/`plain`; decorative and lettering crops are `jmb-stylized`/`stylized`.
+IDs use a `jmb-` prefix and the original crop filename stem; page/box are null
+because evaluation reads the provided crop, not its full source page.
+
+## Layout runs and scoring
+
+Controller-run examples (install the `models` extra only for actual benchmarks):
+
+```sh
+tools/vision-bench/bench.sh layout onnx-coreml "$PAGES_DIR" "$VISION_BENCH_ROOT/results"
+tools/vision-bench/bench.sh layout onnx-cpu "$PAGES_DIR" "$VISION_BENCH_ROOT/results"
+tools/vision-bench/bench.sh layout torch-mps "$PAGES_DIR" "$VISION_BENCH_ROOT/results"
+tools/vision-bench/bench.sh layout_eval "$VISION_BENCH_ROOT/results/layout-onnx-coreml.jsonl" --groups "$HARNESS_LOGS" --crops "$VISION_BENCH_ROOT/sets/f" --out "$VISION_BENCH_ROOT/results/layout-eval.json"
+```
+
+All benchmark modules receive `HF_HUB_OFFLINE=1`; the explicit `fetch` command
+receives `0` so the controller can populate the verified files first. Runners call
+`fetch.model_dir` before loading. CoreML compiled models stay under
+`$VISION_BENCH_ROOT/coreml-cache`; a missing requested execution provider fails.
+Torch uses RF-DETR **1.7.0**, matching the checkpoint config, with no pretrained
+weights in its constructor and strict safetensors state loading. It never loads
+a pickle checkpoint. This loader is unit-tested with runtime doubles; actual
+checkpoint compatibility and speed require the controller's model run.
+
+Preprocessing scales the longest side to 1920, pads white at bottom/right, and
+normalizes RGB with ImageNet mean/std. Postprocessing keeps the top 160 query/class
+pairs across four usable classes, applies thresholds `.25/.3/.5/.4`, maps boxes
+back to page pixels, and crops mask logits to the page before scaling and encoding.
+RLE uses uncompressed alternating zero/one counts in **row-major** order (not the
+column order used by pycocotools). Empty detections keep their page row.
+`load_s` includes verified loading and construction; repeated per page for context.
+`infer_s` includes preprocessing, inference, mask postprocessing and RLE, excluding
+image decoding and JSON writing. MPS inference synchronizes before timing ends.
+
+Bubble scoring consumes a harness log folder, skipping `summary.json`, with page
+records `{page, width, height, groups}`. Groups require `boxes` (source xyxy boxes),
+`outcome` and `source`; source text is never copied into the score result. The
+checked-in renderer's current `GroupReport` does **not** emit `boxes`: older logs
+without them are refused explicitly and must be regenerated with source boxes
+before scoring. Paint and mask bounds cannot substitute for the OCR source boxes.
+Coverage is the intersection with the union of source boxes divided by that
+union's area; overlapping boxes count once. Every group is kept, including a group
+with no matching bubble (`bubble: null`, `covered: 0`). Missing layout pages fail.
+
+Caption scoring returns an ID-keyed mapping for F crops, including noise records
+if supplied directly. A text/onomatopoeia region qualifies at IoU >= .3 or crop
+coverage >= .5; the best qualifying match ranks by IoU, then coverage, then score.
+`as_sfx` identifies an onomatopoeia match; `in_bubble` tests the crop centre against
+bubble masks independently of text detection. Empty detections keep false rows.
+The reading-set builder omits noise; callers evaluating false finds must construct
+noise `Crop` records from their original candidate annotations.

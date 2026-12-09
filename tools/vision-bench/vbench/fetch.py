@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import tarfile
+import tomllib
 from urllib.request import urlopen
 from urllib.parse import urlparse
 
@@ -34,8 +35,10 @@ def bench_root() -> Path:
 def model_dir(name: str) -> Path:
     root = bench_root()
     pin = load_pins()[name]
-    path = root / "models" / name
+    path = root / ("datasets" if pin.repo_type == "dataset" else "models") / name
     verify(pin, path)
+    if pin.selection == "jmb":
+        verify_jmb(pin, path)
     return path
 
 
@@ -96,11 +99,20 @@ def pack_files(pin: Pin, destination: Path) -> str:
 
 def resolve_pin(pin: Pin) -> Pin:
     root = bench_root()
+    if pin.repo_type == "dataset":
+        from .sets import private_output
+        private_output(root / "hf")
+        if pin.selection == "jmb":
+            # Already frozen by the coordinator; never replace the known digest.
+            validate(pin)
+            return pin
     if pin.name == "paddle-pack":
         stage = root / "resolve" / "paddle-pack"
         tag = pack_files(pin, stage)
         return replace(pin, revision=tag, files={name: sha256(stage / name) for name in pin.files})
-    info = HfApi().model_info(pin.repo, revision=pin.source_revision, files_metadata=True)
+    info_method = HfApi().dataset_info if pin.repo_type == "dataset" else HfApi().model_info
+    info = info_method(pin.repo, revision=pin.revision if pin.repo_type == "dataset" else pin.source_revision,
+                       files_metadata=True)
     if not re.fullmatch(r"[a-f0-9]{40}", info.sha):
         raise ValueError("Hub did not return a frozen commit")
     siblings = {file.rfilename: file for file in info.siblings}
@@ -116,10 +128,11 @@ def resolve_pin(pin: Pin) -> Pin:
             raise ValueError("layout-onnx does not match the known size and SHA-256 fingerprint")
         if digest is None:
             # Git blobs expose SHA-1 only. Hash small text/config/source at the frozen commit.
-            if not name.endswith((".json", ".txt", ".py")) or file.size is None or file.size > 8 * 1024 * 1024:
+            if not name.endswith((".json", ".jsonl", ".txt", ".py")) or file.size is None or file.size > 8 * 1024 * 1024:
                 raise ValueError(f"no LFS SHA-256 for model file: {name}")
+            extra = {"repo_type": "dataset"} if pin.repo_type == "dataset" else {}
             path = hf_hub_download(repo_id=pin.repo, filename=name, revision=info.sha,
-                                   cache_dir=str(root / "hf" / "hub"))
+                                   cache_dir=str(root / "hf" / "hub"), **extra)
             digest = sha256(Path(path))
         files[name] = digest
     resolved = replace(pin, revision=info.sha, files=files)
@@ -130,13 +143,75 @@ def resolve_pin(pin: Pin) -> Pin:
 def fetch_pin(pin: Pin) -> Path:
     validate(pin)  # Refuse before any network call or filesystem change.
     root = bench_root()
-    destination = root / "models" / pin.name
+    destination = root / ("datasets" if pin.repo_type == "dataset" else "models") / pin.name
+    if pin.repo_type == "dataset":
+        from .sets import private_output
+        private_output(destination)
+        private_output(root / "hf")
+    if pin.selection == "jmb":
+        return fetch_jmb(pin, destination)
     if pin.name == "paddle-pack":
         pack_files(pin, destination)
     else:
+        extra = {"repo_type": "dataset"} if pin.repo_type == "dataset" else {}
         snapshot_download(repo_id=pin.repo, revision=pin.revision, allow_patterns=list(pin.files),
-                          cache_dir=str(root / "hf" / "hub"), local_dir=str(destination))
+                          cache_dir=str(root / "hf" / "hub"), local_dir=str(destination), **extra)
     verify(pin, destination)
+    return destination
+
+
+def _check_selected(destination: Path, files: dict) -> None:
+    for name, entry in files.items():
+        validate(Pin("selected", "", "a" * 40, {name: entry["sha256"]}))
+        verify(Pin("selected", "", "a" * 40, {name: entry["sha256"]}), destination)
+        if type(entry["size"]) is not int or (destination / name).stat().st_size != entry["size"]:
+            raise ValueError(f"JMB crop size mismatch: {name}")
+
+
+def verify_jmb(pin: Pin, destination: Path) -> None:
+    from .sets import jmb_rows
+    manifest = tomllib.loads((bench_root() / "jmb-selected.toml").read_text())
+    names = {"crops/" + r["file_name"] for r in jmb_rows(destination)}
+    if (manifest["repo"] != pin.repo or manifest["revision"] != pin.revision
+            or set(manifest["files"]) != names):
+        raise ValueError("JMB selected manifest differs from dataset pin/filter")
+    _check_selected(destination, manifest["files"])
+
+
+def fetch_jmb(pin: Pin, destination: Path) -> Path:
+    from .sets import jmb_rows, private_output
+    root = bench_root()
+    manifest = private_output(root / "jmb-selected.toml")
+    # Invalidate old verification before a partial or failed refresh.
+    manifest.unlink(missing_ok=True)
+    common = dict(repo_id=pin.repo, repo_type="dataset", revision=pin.revision,
+                  cache_dir=str(root / "hf" / "hub"), local_dir=str(destination))
+    snapshot_download(**common, allow_patterns=list(pin.files))
+    verify(pin, destination)
+    names = ["crops/" + row["file_name"] for row in jmb_rows(destination)]
+    info = HfApi().dataset_info(pin.repo, revision=pin.revision, files_metadata=True)
+    if info.sha != pin.revision:
+        raise ValueError("dataset revision differs from pin")
+    siblings = {f.rfilename: f for f in info.siblings}
+    files = {}
+    for name in names:
+        file = siblings.get(name)
+        lfs = file.lfs if file else None
+        digest = (lfs.get("sha256") if isinstance(lfs, dict) else lfs.sha256) if lfs else None
+        if not digest or type(file.size) is not int:
+            raise ValueError(f"missing Hub size/SHA-256 for selected crop: {name}")
+        validate(Pin("selected", "", pin.revision, {name: digest}))
+        files[name] = dict(sha256=digest, size=file.size)
+    if names:
+        snapshot_download(**common, allow_patterns=names)
+    _check_selected(destination, files)
+    lines = [f"repo = {json.dumps(pin.repo)}", f"revision = {json.dumps(pin.revision)}", "[files]"]
+    for name, entry in files.items():
+        lines += [f"[files.{json.dumps(name)}]", f"sha256 = {json.dumps(entry['sha256'])}", f"size = {entry['size']}"]
+    temporary = private_output(manifest.with_suffix(".toml.tmp"))
+    temporary.write_text("\n".join(lines) + "\n")
+    temporary.replace(manifest)
+    verify_jmb(pin, destination)
     return destination
 
 
@@ -145,7 +220,10 @@ def write_pins(pins: dict[str, Pin], path: Path) -> None:
     for name, pin in pins.items():
         lines += [f"\n[pins.{json.dumps(name)}]", f"repo = {json.dumps(pin.repo)}",
                   f"revision = {json.dumps(pin.revision)}", f"source_revision = {json.dumps(pin.source_revision)}",
-                  f"[pins.{json.dumps(name)}.files]"]
+                  f"repo_type = {json.dumps(pin.repo_type)}"]
+        if pin.selection:
+            lines += [f"selection = {json.dumps(pin.selection)}"]
+        lines += [f"[pins.{json.dumps(name)}.files]"]
         lines += [f"{json.dumps(name)} = {json.dumps(digest)}" for name, digest in pin.files.items()]
     temporary = path.with_suffix(".toml.tmp")
     temporary.write_text("\n".join(lines) + "\n")

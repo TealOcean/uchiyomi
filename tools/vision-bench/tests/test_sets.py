@@ -101,3 +101,67 @@ def test_load_rejects_escaping_image(inputs):
         "truth": "fixture", "page": None, "box": None, "image": "../escape.png"}) + "\n")
     with pytest.raises(ValueError):
         sets.load(out)
+
+
+@pytest.fixture(autouse=True)
+def private_root(tmp_path, monkeypatch):
+    monkeypatch.setenv("VISION_BENCH_ROOT", str(tmp_path))
+    # The coordinator's test TMPDIR is itself in the checkout; simulate its boundary.
+    monkeypatch.setattr(sets, "REPO_ROOT", tmp_path / "worktree", raising=False)
+
+
+def test_add_jmb_filters_and_preserves_f_manifest(inputs):
+    captions, pages, out = inputs
+    sets.build(captions, pages, out)
+    root = out.parent / "jmb"
+    (root / "crops").mkdir(parents=True)
+    rows = []
+    for i, (role, style, rating) in enumerate([
+        ("sfx", "handwritten", "g"), ("dialogue", "printed", "g"),
+        ("dialogue", "handwritten", "e"), ("dialogue", "handwritten", "q"),
+        ("dialogue", "handwritten", "g"), ("dialogue", "decorative_font", "g"),
+        ("dialogue", "sfx_lettering", "g"),
+    ]):
+        rows.append(dict(file_name=f"fake{i}.png", key=f"fake{i}", text=f"invented {i}",
+                         sol_role=role, visual_style=style, rating=rating, crop_wh=[8, 6]))
+        Image.new("RGB", (8, 6), "white").save(root / "crops" / f"fake{i}.png")
+    (root / "crops/metadata.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    result = sets.add_jmb(root, out)
+    assert [(c.id, c.set, c.truth) for c in result] == [
+        ("jmb-fake4", "jmb-handwritten", "invented 4"),
+        ("jmb-fake5", "jmb-stylized", "invented 5"),
+        ("jmb-fake6", "jmb-stylized", "invented 6"),
+    ]
+    assert all(c.page is None and c.box is None for c in result)
+    assert [c.id for c in sets.load(out)] == ["c000", "jmb-fake4", "jmb-fake5", "jmb-fake6"]
+    assert sets.add_jmb(root, out) == result  # replace JMB slice, no duplication
+
+
+@pytest.mark.parametrize("builder", ["jmb", "f"])
+@pytest.mark.parametrize("location", ["repo", "symlink", "outside-root"])
+def test_builders_refuse_nonprivate_output(inputs, monkeypatch, builder, location):
+    captions, pages, out = inputs
+    repo = out.parent / "worktree"
+    repo.mkdir()
+    if location == "repo":
+        out = repo / "private-data"
+    elif location == "symlink":
+        link = out.parent / "linked"
+        link.symlink_to(repo, target_is_directory=True)
+        out = link / "private-data"
+    else:
+        monkeypatch.setenv("VISION_BENCH_ROOT", str(out.parent / "dedicated"))
+    with pytest.raises(ValueError, match="worktree|VISION_BENCH_ROOT"):
+        if builder == "jmb":
+            sets.add_jmb(out.parent / "missing", out)
+        else:
+            sets.build(captions, pages, out)
+    assert not out.exists()
+
+
+def test_add_jmb_refuses_real_repository_before_reading(monkeypatch, tmp_path):
+    repo = Path(sets.__file__).resolve().parents[3]
+    monkeypatch.setattr(sets, "REPO_ROOT", repo)
+    with pytest.raises(ValueError, match="worktree"):
+        sets.add_jmb(tmp_path / "missing", repo / "must-not-create-jmb")
+    assert not (repo / "must-not-create-jmb").exists()

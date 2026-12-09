@@ -68,3 +68,12 @@ source_revision = "translate-v1"
 [pins."paddle-pack".files]
 "ocr/rec.onnx" = "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884"
 "ocr/rec.txt" = "b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d"
+
+[pins."jmangabench"]
+repo = "muscgab/JMangaBench_Hard"
+repo_type = "dataset"
+revision = "66ddc4c212779cbe5138252c2bdd83990d72a864"
+source_revision = "66ddc4c212779cbe5138252c2bdd83990d72a864"
+selection = "jmb"
+[pins."jmangabench".files]
+"crops/metadata.jsonl" = "d31f5b0dafad41fe15f64ac0c5e19b47265dbe61cc5a90d2b89056c1060ff826"

@@ -101,3 +101,75 @@ def test_resolved_pin_manifest_round_trip(tmp_path):
     pin = Pin("test", "example/model", "b" * 40, {"nested/model.onnx": "c" * 64}, "main")
     fetch.write_pins({"test": pin}, path)
     assert load_pins(path) == {"test": pin}
+
+
+@pytest.mark.parametrize("damage", [None, "hash", "size", "missing-sha"])
+def test_dataset_fetch_selects_and_verifies_crops(tmp_path, monkeypatch, damage):
+    import json
+    import tomllib
+    from PIL import Image
+    from vbench import sets
+    from vbench.pins import sha256
+    monkeypatch.setenv("VISION_BENCH_ROOT", str(tmp_path))
+    monkeypatch.setattr(sets, "REPO_ROOT", tmp_path / "worktree", raising=False)
+    buffer = io.BytesIO()
+    Image.new("RGB", (3, 2)).save(buffer, format="PNG")
+    good = buffer.getvalue()
+    rows = [dict(file_name="keep.png", key="keep", text="made up", sol_role="dialogue",
+                 visual_style="handwritten", rating="g", crop_wh=[3, 2]),
+            dict(file_name="skip.png", key="skip", text="fake", sol_role="sfx",
+                 visual_style="handwritten", rating="g", crop_wh=[3, 2])]
+    metadata = "".join(json.dumps(r) + "\n" for r in rows).encode()
+    pin = Pin("jmangabench", "example/dataset", "b" * 40,
+              {"crops/metadata.jsonl": hashlib.sha256(metadata).hexdigest()}, repo_type="dataset", selection="jmb")
+    class API:
+        def dataset_info(self, repo, **kwargs):
+            assert repo == "example/dataset"
+            assert kwargs == dict(revision="b" * 40, files_metadata=True)
+            return SimpleNamespace(sha="b" * 40, siblings=[SimpleNamespace(
+                rfilename="crops/keep.png", size=len(good) + (1 if damage == "size" else 0),
+                lfs=None if damage == "missing-sha" else SimpleNamespace(sha256=hashlib.sha256(good).hexdigest()))])
+    def download(**kwargs):
+        assert kwargs["repo_type"] == "dataset"
+        assert kwargs["revision"] == "b" * 40
+        dest = Path(kwargs["local_dir"])
+        for name in kwargs["allow_patterns"]:
+            assert name in {"crops/metadata.jsonl", "crops/keep.png"}
+            path = dest / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(metadata if name.endswith("jsonl") else (good[:-1] + b"x" if damage == "hash" else good))
+    monkeypatch.setattr(fetch, "HfApi", API)
+    monkeypatch.setattr(fetch, "snapshot_download", download)
+    if damage:
+        with pytest.raises(ValueError, match="SHA-256|size"):
+            fetch.fetch_pin(pin)
+        assert not (tmp_path / "jmb-selected.toml").exists()
+    else:
+        root = fetch.fetch_pin(pin)
+        assert (root / "crops/keep.png").is_file()
+        assert not (root / "crops/skip.png").exists()
+        manifest = tomllib.loads((tmp_path / "jmb-selected.toml").read_text())
+        assert manifest["revision"] == pin.revision
+        assert manifest["files"]["crops/keep.png"] == dict(sha256=sha256(root / "crops/keep.png"), size=len(good))
+        assert [c.id for c in sets.add_jmb(root, tmp_path / "out")] == ["jmb-keep"]
+
+
+def test_dataset_pin_roundtrip(tmp_path):
+    pin = Pin("jmangabench", "example/dataset", "b" * 40, {"crops/metadata.jsonl": "a" * 64},
+              repo_type="dataset", selection="jmb")
+    path = tmp_path / "pins.toml"
+    fetch.write_pins({pin.name: pin}, path)
+    assert load_pins(path)[pin.name] == pin
+
+
+def test_dataset_resolve_refuses_repository_cache_before_network(tmp_path, monkeypatch):
+    from vbench import sets
+    monkeypatch.setenv("VISION_BENCH_ROOT", str(tmp_path))
+    monkeypatch.setattr(sets, "REPO_ROOT", tmp_path)
+    def forbidden():
+        pytest.fail("privacy refusal must precede network")
+    monkeypatch.setattr(fetch, "HfApi", forbidden)
+    pin = Pin("jmangabench", "example/dataset", "b" * 40, {"crops/metadata.jsonl": "a" * 64},
+              repo_type="dataset", selection="jmb")
+    with pytest.raises(ValueError, match="worktree"):
+        fetch.resolve_pin(pin)

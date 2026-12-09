@@ -16,6 +16,8 @@ class Pin:
     revision: str
     files: dict[str, str]
     source_revision: str = "main"
+    repo_type: str = "model"
+    selection: str | None = None
 
 
 class PinMismatch(ValueError):
@@ -31,6 +33,10 @@ def load_pins(path: Path = PINS_PATH) -> dict[str, Pin]:
 
 
 def validate(pin: Pin) -> None:
+    if pin.repo_type not in {"model", "dataset"} or pin.selection not in {None, "jmb"}:
+        raise ValueError("unsupported pin repository type or selection")
+    if pin.selection == "jmb" and pin.repo_type != "dataset":
+        raise ValueError("JMB selection requires a dataset pin")
     if (not pin.revision or pin.revision == "UNRESOLVED" or not pin.files
             or any(not re.fullmatch(r"[a-f0-9]{64}", value) for value in pin.files.values())):
         raise ValueError(f"unresolved pin: {pin.name}; resolve revisions and SHA-256 before use")
