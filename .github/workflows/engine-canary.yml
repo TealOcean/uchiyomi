@@ -80,7 +80,7 @@ jobs:
         include: ${{ fromJSON(needs.resolve.outputs.matrix) }}
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:18-alpine
         env:
           POSTGRES_USER: test
           POSTGRES_PASSWORD: test
