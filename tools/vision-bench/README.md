@@ -106,7 +106,9 @@ The lockfile contains package SHA-256 hashes for reproducibility.
 The kit sets uv's `no-build = true`: installation requires compatible wheels and
 refuses to build an sdist. The lock retains sdist metadata for resolution.
 
-## JMangaBench attribution and evaluation
+## Third-party notices
+
+### JMangaBench attribution and evaluation
 
 [JMangaBench Hard](https://huggingface.co/datasets/muscgab/JMangaBench_Hard),
 by muscgab, is licensed under **CC BY-NC-SA 4.0** and is **evaluation only;
@@ -131,6 +133,14 @@ the JMB crops; `sets.load(out)` returns every set. Handwritten crops are
 `jmb-handwritten`/`plain`; decorative and lettering crops are `jmb-stylized`/`stylized`.
 IDs use a `jmb-` prefix and the original crop filename stem; page/box are null
 because evaluation reads the provided crop, not its full source page.
+
+### LaMa
+
+`vbench/lama.py` follows [advimman/lama](https://github.com/advimman/lama),
+licensed under **Apache-2.0**. Changes from the original: a compact
+re-implementation of the FFCResNetGenerator inference path only, key names
+matched to `lama-manga.safetensors`, no training code. The network and window
+settings are ported from the assessment's controller-supplied reference.
 
 ## Layout runs and scoring
 
@@ -264,3 +274,42 @@ preprocessing and ONNX interface underspecified. The adapter marks these
 assumptions `UNVERIFIED`; qualify them against the verified files before treating
 its results as comparable. Unit tests use synthetic ONNX interfaces and fake
 model Python files; they provide no real-model accuracy or latency evidence.
+
+## Caption cleanup
+
+The controller runs `bench.sh inpaint <set-dir> <layout.jsonl> <pages-dir>
+<renders-dir> <out> [--limit N] [--kinds caption,sign]`. Kinds default to
+caption and sign; filtering precedes the limit. Renders use the source page's
+relative path with its suffix replaced by `.en.jpg`. All output stays under
+the private benchmark root, outside the checkout.
+
+Only overlapping `text` and `onomatopoeia` masks contribute. Their union is
+widened by `round(0.007 * min(W,H))` using square max-pooling, then clipped to
+the smallest panel box containing the crop's centre. An absent panel uses the
+page bounds. The window is the resulting mask bounds plus 256 pixels of
+context per side, within that panel, at the original page scale.
+
+A 6-pixel exterior ring determines the tier: every RGB channel within 16
+levels of its median selects a flat median fill; the same check after a
+least-squares RGB plane fit selects OpenCV Telea (radius 3); other windows
+use LaMa. An absent ring selects LaMa. Every tier preserves all unmasked
+pixels. OpenCV imports only when Telea is needed; LaMa loads once, lazily,
+from verified safetensors, strictly, on MPS in float32 under `no_grad`.
+Its windows pad bottom/right to multiples of 8 with reflected image pixels
+and zero mask pixels, then discard padding after inference.
+
+`inpaint.jsonl` retains each crop's ID, tier, `window_px: [width,height]`,
+`mask_px`, cleanup `ms` and error type (never exception details). Cleanup
+timing includes tier selection and first-use runtime/model loading, excludes
+page/render decoding, mask construction and PNG writing, and synchronizes MPS.
+No box or no overlapping mask gives `tier: "none"`, zero mask/window/timing,
+and no image artifacts. Failures retain their rows and the run continues.
+One final summary records `peak_gb`, using the same kernel lifetime physical
+footprint as the reader and watchdog; use a fresh process for each benchmark.
+
+Each successful nonempty crop writes `sheets/<id>.png`, source | today's
+render | cleaned, with three equal-size window panes, and `clean/<id>.png`
+for judging the cleaned window alone. These images remain private. Tests use
+only synthetic pixels, structural network doubles and fake runtime boundaries;
+real-checkpoint compatibility, MPS Fourier support, accuracy and speed remain
+for the controller's supervised model run.
