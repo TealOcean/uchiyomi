@@ -27,6 +27,21 @@ C adds what is missing: **accuracy** (bubble masks, caption recall, caption/soun
 the **PyTorch-on-Metal** layout timing, LaMa on **every** stylized caption, and the chain's time **while oMLX is
 translating**.
 
+## Settings the assessment's numbers depended on
+
+The kit must use these exactly; a review diffs the kit's settings against this list before any run on the GPU host
+(added 2026-12-09, after a layout run without `ModelFormat` peaked at 48.7 GB instead of 4.7 GB and was killed).
+
+| Model | Settings |
+|---|---|
+| Layout, CoreML | onnxruntime provider `CoreMLExecutionProvider` with `ModelFormat=MLProgram`, `MLComputeUnits=ALL`, `ModelCacheDirectory=$VISION_BENCH_ROOT/coreml-cache`; input 1920x1920, page scaled so its longest side is 1920, pasted top-left on white, ImageNet mean/std; thresholds 0.25/0.3/0.5/0.4. Measured: 1.59 s a page warm, 4.7 GB peak |
+| Layout, PyTorch | `rfdetr` 1.7.0 `RFDETRSeg2XLarge`, MPS, float32, strict safetensors load. Measured 2026-12-09: 0.98 s a page warm on 20 pages |
+| manga-ocr-ar | the pinned `infer.py`'s `MangaOCR(model_dir, device="mps")`, called with `batch_size=32` (one warm-up call of 8 crops first); its own `preprocess` (patch grid, bicubic, median border). Measured: about 10 ms a crop batched |
+| LaMa | the assessment's FFC network (`lama_model.py`, ported into the kit), strict safetensors load, MPS, float32, `torch.no_grad()`; one window per text box: the box plus 256 px of context each side, clipped to the page, at the page's own scale; image and mask padded to a multiple of 8 (image `reflect`, mask zeros); mask widened with `max_pool2d(2r+1, stride 1, padding r)`; only masked pixels kept. Measured: 0.25-0.45 s a 0.5-megapixel window |
+
+Every first run of a model on the GPU host goes under a watchdog that kills it above 3x its measured peak (12 GB
+for the layout model) and starts with one page.
+
 ## Global Constraints
 
 - The repository is public: no private hosts, addresses, domains, keys or local paths in code, tests, docs or
