@@ -57,7 +57,10 @@ export function TranslateRow() {
       qc.setQueryData(KEY, (prev: TranslateEngine | undefined) => keepHealth(prev, next));
     });
   const label = tr('Translate pages');
-  const where = tr('Runs on this server: pages never leave it.');
+  // The helper (when set up) reads its languages' pages on another computer: this server is no longer the whole story.
+  const where = st.vision?.configured
+    ? tr('Japanese, Chinese, Korean and English pages are read by the page-vision helper on another computer; the rest stay on this server.')
+    : tr('Runs on this server: pages never leave it.');
 
   if (st.state === 'ready') {
     return wrap(

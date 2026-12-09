@@ -2,7 +2,7 @@
   "_meta": {
     "language": "zh",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4856
+    "strings": 4857
   },
   "1 check found something": "1 项检查发现问题",
   "1 member": "1 位成员",
@@ -4073,6 +4073,7 @@
   "The server reads the speech bubbles and writes them in {language}, a page every few seconds from the one you are on. Remembered for this title.": "服务器会读取对话气泡并用{language}重写，从你当前所在的页面开始，每隔几秒一页。会为此作品记住。",
   "Translating… {done}/{total}": "正在翻译… {done}/{total}",
   "Runs on this server: pages never leave it.": "在本服务器上运行：页面绝不会离开它。",
+  "Japanese, Chinese, Korean and English pages are read by the page-vision helper on another computer; the rest stay on this server.": "日语、中文、韩语和英语页面由另一台电脑上的页面识别助手读取；其余页面留在本服务器上。",
   "Readers turn it on for a series in the reader’s settings, and pages are translated into their language as they read.": "读者在阅读器设置中为某部作品开启后，页面会在阅读时翻译成他们的语言。",
   "Translation stopped.": "翻译已停止。",
   "Remove the translation engine": "移除翻译引擎",

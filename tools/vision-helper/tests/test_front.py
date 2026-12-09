@@ -35,12 +35,12 @@ def root():
 def running(root):
     started = []
 
-    def start(patch_wait_s=5.0, **overrides):
+    def start(patch_wait_s=5.0, drain_s=0.5, **overrides):
         script = Script()
         launcher = Launcher(script)
         clock = Clock()
         fe = front.FrontEnd(config(root, **overrides), launcher, clock=clock, patch_wait_s=patch_wait_s,
-                            connect_timeout=5, op_timeout=10)
+                            connect_timeout=5, op_timeout=10, drain_s=drain_s)
         fe.start()
         started.append(fe)
         return fe, script, launcher, clock
@@ -123,8 +123,21 @@ def huge_png():
     return buffer.getvalue()
 
 
+def bad_zlib_png():
+    """A 64x64 PNG whose IDAT is not zlib data but carries a correct CRC: verify() passes it, decoding does not."""
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    header = struct.pack(">IIBBBBB", 64, 64, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", b"not zlib data at all" * 8) + chunk(b"IEND", b"")
+
+
 @pytest.mark.parametrize("name,body,lang", [
     ("corrupt jpeg", corrupt_jpeg, "ja"),
+    ("png with broken zlib", bad_zlib_png, "ja"),
     ("truncated jpeg", truncated_jpeg, "ja"),
     ("41 megapixel png", huge_png, "ja"),
     ("gif", lambda: image("GIF"), "ja"),
@@ -240,6 +253,24 @@ def test_worker_crash(running):
     assert len(launcher.calls) == 2
 
 
+def test_worker_refusal_is_422(running):
+    """The worker ran and refused this page (an `{error}` reply): 422, so uchiyomi fails the page instead of
+    retrying it forever; the worker stays up and the next page is read (I1)."""
+    fe, script, launcher, _ = running()
+    handle = script.handle
+
+    def refuse_read(number, header, body):
+        if header.get("op") == "read":
+            return {"error": "ValueError"}, b""
+        return handle(number, header, body)
+    script.handle = refuse_read
+    assert post_page(fe)[0] == 422
+    assert fe.dispatcher.waiting == 0
+    script.handle = handle
+    assert post_page(fe)[0] == 200
+    assert len(launcher.calls) == 1
+
+
 def test_failed_clean_is_404(running):
     fe, script, _, _ = running()
     gate = script.gate("clean")
@@ -285,7 +316,7 @@ def test_logs_have_no_secrets(running, caplog):
         assert secret not in text
 
 
-@pytest.mark.parametrize("host", ["0.0.0.0", "::", "", " "])
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "", " ", "::ffff:0.0.0.0", "::ffff:0:0"])
 def test_wildcard_refused(root, host):
     with pytest.raises(ValueError):
         front.FrontEnd(config(root, listen_host=host), Launcher(Script()))
@@ -391,3 +422,30 @@ def test_config_from_root(tmp_path):
     (tmp_path / "helper.env").chmod(0o600)
     cfg = front.config_from_root(tmp_path, {"VISION_IDLE_S": "5"})
     assert cfg.root == tmp_path and cfg.listen_port == 18000 and cfg.idle_s == 5.0 and cfg.key == KEY
+
+
+def test_stop_during_step_two_delivers_patches(running):
+    """M1: Stop while a page is in step 2: new pages get 503, the clean finishes, its patches are still served,
+    then the front end stops."""
+    fe, script, launcher, _ = running(drain_s=10)
+    gate = script.gate("clean")
+    page_id = post_page(fe)[1]["page_id"]
+    assert script.arrived["clean"].wait(5)
+    closer = threading.Thread(target=fe.close)
+    closer.start()
+    assert wait_until(lambda: post_page(fe)[0] == 503)
+    gate.set()
+    status, body = patches(fe, page_id)
+    assert status == 200 and len(body["patches"]) == 1
+    closer.join(10)
+    assert not closer.is_alive()
+    assert launcher.processes[0].poll() is not None
+
+
+def test_dispatcher_that_never_answers_is_503(running, monkeypatch):
+    """M2: the front end waits on a page for at most op_timeout + connect_timeout, then answers 503."""
+    from concurrent.futures import Future
+    fe, _, _, _ = running()
+    fe.op_timeout, fe.connect_timeout = 0.2, 0.1
+    monkeypatch.setattr(fe.dispatcher, "submit", lambda ticket, lang, body: Future())
+    assert post_page(fe)[0] == 503

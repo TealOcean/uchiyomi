@@ -3,6 +3,10 @@
 The dispatcher runs every worker op on its own thread, one at a time, in this order: a waiting step 1 (`read`)
 before any step 2 (`clean`), since readings gate translation; an `unload` only once neither is left. Between jobs,
 when no page has step-2 work left in the worker, a restart that fell due (restart cap, memory guard) ends it.
+
+An exception nobody expected fails only the job it came from (503) and is logged by type alone; the thread goes on.
+On close, reads still queued are refused and step-2 work queued or in flight gets up to DRAIN_S to finish, so the
+patches of a page translated across a Stop are kept.
 """
 from __future__ import annotations
 
@@ -11,13 +15,17 @@ from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import json
+import logging
 import secrets
 import threading
 import time
 
 from .lifecycle import Lifecycle, WorkerFailed
 
+log = logging.getLogger("vhelper.pages")
+
 RETENTION_S = 600.0
+DRAIN_S = 20.0  # Under the front end's launchd ExitTimeOut (30 s).
 CAPACITY = 16
 MAX_WAITING = 8
 
@@ -30,12 +38,17 @@ class Unavailable(Exception):
     """The worker failed, could not start, or the front end is closing (HTTP 503)."""
 
 
+class Refused(Exception):
+    """The worker ran and refused this page with an `{error}` reply (HTTP 422): retrying the page won't help."""
+
+
 @dataclass
 class Entry:
     done: threading.Event = field(default_factory=threading.Event)
     patches: list | None = None  # [{region_id, x, y, w, h, png: bytes}] once done
     failed: bool = False
     expires: float | None = None  # set when done; a pending page never expires by time
+    fetched: bool = False  # its patches were served at least once
 
 
 class PageStore:
@@ -65,6 +78,12 @@ class PageStore:
         with self._lock:
             self._expire()
             return self._entries.get(page_id)
+
+    def unfetched(self) -> int:
+        """Pages whose finished patches nobody has fetched yet: a stopping front end waits a little for them."""
+        with self._lock:
+            return sum(1 for entry in self._entries.values()
+                       if entry.done.is_set() and not entry.failed and entry.patches and not entry.fetched)
 
     def finish(self, page_id: str, patches: list) -> None:
         with self._lock:
@@ -102,7 +121,8 @@ class Dispatcher:
         self._cleans: deque[tuple[str, bool]] = deque()  # (page_id, needs cleaning)
         self._unloads: list[threading.Event] = []
         self._waiting = 0  # pages reserved, queued or running for step 1
-        self._closed = False
+        self._closing = False  # no new work; queued and in-flight cleans still run
+        self._closed = False  # nothing more runs
         self._thread = None
         self.pages_served = 0
 
@@ -120,18 +140,27 @@ class Dispatcher:
         self._thread = threading.Thread(target=self._run, name="vhelper-dispatcher", daemon=True)
         self._thread.start()
 
-    def close(self) -> None:
-        """Stop taking work, fail what is queued, end the worker."""
+    def close(self, drain_s: float = DRAIN_S) -> None:
+        """Stop taking work and refuse the reads still queued; give queued and in-flight cleans up to `drain_s` to
+        finish; then fail what is left and end the worker."""
         with self._cond:
-            self._closed = True
+            self._closing = True
             reads, self._reads = list(self._reads), deque()
-            self._cleans.clear()
             unloads, self._unloads = self._unloads, []
             self._cond.notify_all()
         for job in reads:
+            self._release()
             job.future.set_exception(Unavailable("closing"))
         for event in unloads:
             event.set()
+        if self._thread is not None:
+            self._thread.join(drain_s)  # The thread ends by itself once no clean is left.
+        with self._cond:
+            self._closed = True
+            dropped, self._cleans = [page_id for page_id, _ in self._cleans], deque()
+            self._cond.notify_all()
+        for page_id in dropped:
+            self.store.fail(page_id)  # Step 2 answers 404 at once rather than waiting.
         # Ending the worker first breaks an op in flight, so the dispatcher thread can finish.
         self.lifecycle.close()
         if self._thread is not None:
@@ -142,7 +171,7 @@ class Dispatcher:
     def reserve(self):
         """Hold a step-1 slot while a request body is read and checked; QueueFull when none is free."""
         with self._cond:
-            if self._closed:
+            if self._closing:
                 raise Unavailable("closing")
             if self._waiting >= self.max_waiting:
                 raise QueueFull()
@@ -161,7 +190,7 @@ class Dispatcher:
     def submit(self, ticket, lang: str, body: bytes) -> Future:
         future = Future()
         with self._cond:
-            if self._closed:
+            if self._closing:
                 raise Unavailable("closing")
             ticket["submitted"] = True
             self._reads.append(_Read(lang, body, future))
@@ -178,7 +207,7 @@ class Dispatcher:
         """End the worker once no page is in step 1 or 2; True when done."""
         event = threading.Event()
         with self._cond:
-            if self._closed:
+            if self._closing:
                 return True
             self._unloads.append(event)
             self._cond.notify_all()
@@ -193,6 +222,8 @@ class Dispatcher:
                     return "read", self._reads.popleft()
                 if self._cleans:
                     return "clean", self._cleans.popleft()
+                if self._closing:
+                    return None  # Drained: close() ends the worker.
                 if self._unloads:
                     unloads, self._unloads = self._unloads, []
                     return "unload", unloads
@@ -201,18 +232,36 @@ class Dispatcher:
     def _run(self):
         while (job := self._next()) is not None:
             kind, item = job
-            if kind == "read":
-                self._read(item)
-            elif kind == "clean":
-                self._clean(*item)
-            else:
-                self.lifecycle.unload()
-                for event in item:
-                    event.set()
-            with self._cond:
-                cleans_left = bool(self._cleans)
-            if not cleans_left:
-                self.lifecycle.restart_if_due()  # Between pages, never with step-2 work in the worker.
+            try:
+                if kind == "read":
+                    self._read(item)
+                elif kind == "clean":
+                    self._clean(*item)
+                else:
+                    self.lifecycle.unload()
+                with self._cond:
+                    cleans_left = bool(self._cleans)
+                if not cleans_left:
+                    self.lifecycle.restart_if_due()  # Between pages, never with step-2 work in the worker.
+            except Exception as error:  # Never let one job end the thread every later page waits on.
+                # The type only: a message could carry anything, and the page never goes to a log.
+                log.error("dispatcher %s job failed: %s", kind, type(error).__name__)
+                self._fail(kind, item)
+            finally:
+                if kind == "unload":
+                    for event in item:
+                        event.set()
+
+    def _fail(self, kind, item):
+        """After an unexpected exception: fail the job's page (503 for a read, 404 at step 2 for a clean) and free
+        its slot."""
+        if kind == "read" and not item.future.done():  # Done means its slot was already released.
+            self._release()
+            item.future.set_exception(Unavailable("unexpected error"))
+        elif kind == "clean":
+            entry = self.store.get(item[0])
+            if entry is not None and not entry.done.is_set():  # Patches already stored stay served.
+                self.store.fail(item[0])
 
     def _read(self, job: _Read):
         page_id = secrets.token_urlsafe(16)
@@ -221,7 +270,7 @@ class Dispatcher:
                 reply, data = self.lifecycle.call({"op": "read", "page_id": page_id, "lang": job.lang}, job.body,
                                                   start=True, retry_idle_exit=True)
                 if "error" in reply:
-                    raise Unavailable("worker refused the page")
+                    raise Refused("worker refused the page")
                 regions = json.loads(data)
                 if not isinstance(regions, list):
                     raise Unavailable("worker reply malformed")
@@ -230,7 +279,7 @@ class Dispatcher:
                 raise Unavailable("worker failed") from error
             except (KeyError, TypeError, ValueError) as error:
                 raise Unavailable("worker reply malformed") from error
-        except Unavailable as error:
+        except (Unavailable, Refused) as error:
             self._release()
             job.future.set_exception(error)
             return

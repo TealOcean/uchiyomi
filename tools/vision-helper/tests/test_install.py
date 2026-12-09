@@ -48,6 +48,7 @@ def test_render_front(tmp_path):
     assert plist["Label"] == LABEL
     assert plist["ProgramArguments"] == [str(root / "venv/bin/python"), "-m", "vhelper.front", "--root", str(root)]
     assert plist["KeepAlive"] is True and plist["RunAtLoad"] is True
+    assert plist["ExitTimeOut"] == 30  # Above the front end's 20 s drain of step-2 work on stop.
     assert "LimitLoadToSessionType" not in plist
     assert plist["WorkingDirectory"] == str(root / "code/tools/vision-helper")
     logs = home / "Library/Logs" / LABEL
@@ -255,6 +256,22 @@ def test_uninstall_refuses_a_foreign_path(tmp_path, foreign):
     assert code != 0
     assert decoy.read_text() == "keep me" and (home / "Documents").is_dir()
     assert all(p.exists() for p in paths)
+    assert launchctl.calls == [] and procs.killed == []
+
+
+@pytest.mark.parametrize("other", ["Library/LaunchAgents/com.other.agent.plist", "Library/Logs/OtherApp"])
+def test_uninstall_refuses_another_agents_plist_or_logs(tmp_path, other):
+    """Only the manifest's own labels' plists and log folder may go, never another agent's (M3)."""
+    target = tmp_path / "home" / other
+    home, root, paths = make_install(tmp_path, extra=[target])
+    if target.suffix == ".plist":
+        target.write_text("keep me")
+    else:
+        target.mkdir()
+        (target / "log.txt").write_text("keep me")
+    code, launchctl, procs = run_uninstall(tmp_path, home, root)
+    assert code != 0
+    assert target.exists() and all(p.exists() for p in paths)
     assert launchctl.calls == [] and procs.killed == []
 
 
@@ -499,6 +516,7 @@ def test_install_refuses_an_existing_root(shell):
 
 
 @pytest.mark.parametrize("args", [["--host", "0.0.0.0"], ["--host", "::"], ["--host", ""],
+                                  ["--host", "::ffff:0.0.0.0"], ["--host", "::FFFF:0:0"], ["--host", "0::0"],
                                   ["--label", "bad label"], ["--label", "a/b"], ["--menu-label", "x;y"],
                                   ["--menu-label", LABEL], ["--port", "0"], ["--port", "http"],
                                   ["--root", "relative"]])

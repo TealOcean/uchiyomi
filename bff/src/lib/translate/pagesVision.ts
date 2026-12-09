@@ -3,7 +3,8 @@ import { tx } from '../db';
 import type { Engine } from './engine';
 import { answerSchema, pageText, parseAnswer, systemPrompt, type Name, type PageContext } from './prompt';
 import type { Region } from './render';
-import { VisionDown, fetchPatches, readPage, storedRegions, translatable, type Patch, type VisionConfig } from './vision';
+import { VisionDown, VisionRejected, fetchPatches, readPage, storedRegions, translatable, type Patch, type VisionConfig } from './vision';
+import { noteVisionRejected } from './visionRetry';
 
 /**
  * One page through the page-vision helper (pages.ts translatePage, when the queue's engine key ends in -vision):
@@ -36,9 +37,14 @@ export async function translateWithHelper(
     const ans = await model.chat(systemPrompt(lang), pageText(bubbles, await context(), false), answerSchema(units.length));
     ({ lines, names } = parseAnswer(ans.text, units.length));
   }
-  // The translation is paid for by now: a helper gone between the steps costs the patches, not the page.
+  // The translation is paid for by now: a helper gone between the steps, or a key turned down meanwhile, costs the
+  // patches, not the page. A turned-down key is noted for the queue, so the next page waits as "helper key rejected".
   const patches = page.regions.some((r) => r.cls === 'caption')
-    ? await fetchPatches(cfg, page.pageId).catch((e: unknown) => { if (e instanceof VisionDown) return null; throw e; })
+    ? await fetchPatches(cfg, page.pageId).catch((e: unknown) => {
+      if (e instanceof VisionDown) return null;
+      if (e instanceof VisionRejected) { noteVisionRejected(cfg); return null; }
+      throw e;
+    })
     : [];
   const ids = new Set(page.regions.map((r) => r.id));
   return { regions: storedRegions(page.regions, lines), patches: patches?.filter((p) => ids.has(p.regionId)) ?? null, names };

@@ -4,9 +4,9 @@ in the manifest and checks that nothing remains.
 Run by uninstall.sh from the checkout as a plain script (standard library only, no package imports, Python 3.9
 syntax), never from the root's environment it is about to remove.
 
-Safety: the manifest is the only list of what to remove, and every path in it must be the root or under it, a
-`<label>.plist` directly in ~/Library/LaunchAgents, or a folder directly in ~/Library/Logs, with no symlink on the
-way. Any other path refuses the whole uninstall before anything changes (it errs toward deleting nothing).
+Safety: the manifest is the only list of what to remove, and every path in it must be the root or under it, the
+manifest's own two labels' plists in ~/Library/LaunchAgents (`<label>.plist`, `<menu_label>.plist`), or its own log
+folder `~/Library/Logs/<label>`, with no symlink on the way. Any other path refuses the whole uninstall before anything changes (it errs toward deleting nothing).
 Processes are stopped only when their executable is under the root (a process running the root's own Python),
 never this process or its parents.
 """
@@ -52,22 +52,20 @@ def _real_dir(path: Path, what: str) -> Path:
     return resolved
 
 
-def _allowed(path: Path, root: Path, home: Path) -> bool:
+def _allowed(path: Path, root: Path, home: Path, label: str, menu_label: str) -> bool:
+    """Only this install's own paths: never another agent's plist or another app's logs."""
     agents = home / "Library" / "LaunchAgents"
-    logs = home / "Library" / "Logs"
     if path == root or root in path.parents:
         return True
-    if path.parent == agents and path.suffix == ".plist" and _LABEL.fullmatch(path.stem):
-        return True
-    return path.parent == logs and _LABEL.fullmatch(path.name) is not None
+    return path in (agents / f"{label}.plist", agents / f"{menu_label}.plist", home / "Library" / "Logs" / label)
 
 
-def _check_path(raw: str, root: Path, home: Path) -> Path:
+def _check_path(raw: str, root: Path, home: Path, label: str, menu_label: str) -> Path:
     if not raw.startswith("/") or os.path.normpath(raw) != raw:
         raise Refused(f"manifest path is not a plain absolute path: {raw!r}")
     path = Path(raw)
-    if not _allowed(path, root, home):
-        raise Refused(f"manifest path is outside the root, LaunchAgents and Logs: {raw}")
+    if not _allowed(path, root, home, label, menu_label):
+        raise Refused(f"manifest path is not the root, under it, or this install's own plists and log folder: {raw}")
     # No symlink between the allowed folder and the path's parent: a link could point anywhere.
     if os.path.realpath(path.parent) != str(path.parent):
         raise Refused(f"manifest path goes through a symlink: {raw}")
@@ -86,7 +84,7 @@ def read_manifest(root: Path, home: Path) -> Manifest:
         raise Refused(f"no manifest at {path}; nothing to do")
     if path.stat().st_uid != os.getuid():
         raise Refused("the manifest belongs to another user")
-    values, paths = {}, []
+    values, raw_paths = {}, []
     for number, line in enumerate(path.read_text().splitlines(), 1):
         if not line or line.startswith("#"):
             continue
@@ -94,7 +92,7 @@ def read_manifest(root: Path, home: Path) -> Manifest:
         if not sep:
             raise Refused(f"manifest line {number} is not NAME=VALUE")
         if name == "path":
-            paths.append(_check_path(value, root, home))
+            raw_paths.append(value)  # Checked once the labels are known.
         elif name in ("label", "menu_label", "host", "port"):
             if name in values and values[name] != value:
                 raise Refused(f"manifest gives {name} twice")
@@ -104,6 +102,7 @@ def read_manifest(root: Path, home: Path) -> Manifest:
     for name in ("label", "menu_label"):
         if not _LABEL.fullmatch(values.get(name, "")):
             raise Refused(f"manifest {name} must be letters, digits, dot, dash or underscore")
+    paths = [_check_path(raw, root, home, values["label"], values["menu_label"]) for raw in raw_paths]
     port = values.get("port", "")
     if not port.isdigit() or not 1 <= int(port) <= 65535:
         raise Refused("manifest port must be 1 to 65535")

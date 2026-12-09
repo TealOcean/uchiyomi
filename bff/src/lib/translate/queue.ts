@@ -58,6 +58,18 @@ export function requestPages(bookId: string, lang: string, pages: number[]): voi
   if (!(problem === REJECTED_PROBLEM && visionRejectedKnown())) problem = null;
   // A wait for the helper is cut short: this chapter may not need it (the helper itself is not asked any sooner).
   wakeVisionWait();
+  startLoop();
+}
+
+/**
+ * Starts the worker again for the pages still waiting, if it stopped (a key the helper turned down stops it until the
+ * settings change): the admin's save of new helper settings calls this, so those pages go without the reader asking.
+ */
+export function resumeQueue(): void {
+  if (wants.size) startLoop();
+}
+
+function startLoop(): void {
   // Never an unhandled rejection (the process would exit): a failure the loop did not expect (the database gone, say)
   // stops it, and says so where an admin looks.
   loop ??= run().catch((e: unknown) => { problem = (e as Error).message; wants.clear(); }).finally(() => { loop = null; });
@@ -118,7 +130,8 @@ async function run(): Promise<void> {
       await translatePage(w.bookId, page, w.lang, key);
       if (key.endsWith(VISION_SUFFIX)) {
         noteVisionOk();
-        if (problem === DOWN_PROBLEM || problem === REJECTED_PROBLEM) problem = null;
+        // A key turned down at step 2 (pagesVision.ts) still lets the page be stored, and is the problem from here on.
+        if (problem === DOWN_PROBLEM || problem === REJECTED_PROBLEM) problem = visionRejectedKnown() ? REJECTED_PROBLEM : null;
       }
     } catch (e) {
       const msg = (e as Error).message;

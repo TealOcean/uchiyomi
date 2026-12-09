@@ -8,7 +8,7 @@
 #   --root          install root; must not exist (default ~/Library/Application Support/uchiyomi-vision)
 #   --label         front end's launchd label (default uchiyomi-vision); logs go to ~/Library/Logs/<label>/
 #   --menu-label    menu bar app's launchd label (default uchiyomi-vision-menu)
-#   --host, --port  the one address the front end listens on; 0.0.0.0, :: and empty are refused
+#   --host, --port  the one address the front end listens on; wildcards (0.0.0.0, ::, ::ffff:0.0.0.0) and empty are refused
 #   --weights-from  a kept kit models folder (<pin>/<file>); the needed files are copied and hash-checked against
 #                   the kit's pins.toml. Without it, the kit's pinned fetch downloads them (needs the network).
 #   --uv            uv command (default uv); --python is the interpreter request passed to uv (default 3.14)
@@ -62,6 +62,12 @@ case "$host" in
   '' | 0.0.0.0 | :: | '[::]' | '*') die "--host must be one address, not empty or a wildcard" ;;
 esac
 [[ "$host" =~ ^[A-Za-z0-9.:%_-]+$ ]] || die "--host must be an address or host name"
+# Other spellings of a wildcard: 0::0, ::ffff:0.0.0.0 (IPv4-mapped), 0.0 and the like. Once one "ffff" is taken out,
+# an address made only of 0, dots and colons is refused. This errs toward refusing: it also refuses ::ffff itself,
+# which is no address anyone would listen on.
+unmapped=$(printf '%s' "$host" | tr 'A-F' 'a-f')
+unmapped=${unmapped/ffff/}
+[[ ! "$unmapped" =~ ^[0.:]*$ ]] || die "--host must be one address, not empty or a wildcard"
 if ! [[ "$port" =~ ^[0-9]{1,5}$ ]] || (( 10#$port < 1 || 10#$port > 65535 )); then
   die "--port must be 1 to 65535"
 fi

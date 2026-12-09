@@ -7,7 +7,8 @@ LAN endpoints (every one needs `Authorization: Bearer <key>`):
 
 - `POST /v1/pages?lang=ja|zh|ko|en`, body the page image (JPEG, PNG or WebP, at most 16 MiB and 40,000,000
   pixels) -> 200 `{page_id, width, height, regions}`; 400 bad image or language; 401; 411 no length; 413 too
-  large; 429 more than 8 pages waiting for step 1; 503 the worker failed.
+  large; 422 the worker ran and refused this page (retrying will not help); 429 more than 8 pages waiting for
+  step 1; 503 the worker failed (crash, unreachable, timeout).
 - `GET /v1/pages/{id}/patches` -> 200 `{patches: [{region_id, x, y, w, h, png}]}` (`png` base64), waiting up to
   30 s for cleanup; 404 unknown, expired, dropped or cleanup lost; 504 still not done.
 - `GET /v1/health` -> `{state: started|idle, loaded_at, pages_served, version}`; never starts the worker.
@@ -29,6 +30,7 @@ os.environ["HF_HUB_OFFLINE"] = "1"
 import argparse
 import base64
 from collections.abc import Mapping
+from concurrent.futures import TimeoutError as FutureTimeout
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
@@ -54,7 +56,7 @@ from vbench.helper import _identity, peer_uid, prepare_socket
 from . import __version__
 from .config import WILDCARDS, Config, load_config, run_dir
 from .lifecycle import Launch, Lifecycle, default_launch
-from .pages import Dispatcher, PageStore, QueueFull, Unavailable
+from .pages import DRAIN_S, Dispatcher, PageStore, QueueFull, Refused, Unavailable
 
 log = logging.getLogger("vhelper.front")
 
@@ -84,11 +86,11 @@ def check_image(body: bytes) -> tuple[int, int]:
             if width * height > MAX_PIXELS:
                 raise BadImage("over the pixel limit")
             image.verify()  # PNG: every chunk's CRC, through to the end.
-        if fmt != "PNG":
-            with Image.open(io.BytesIO(body), formats=FORMATS) as image:
-                if fmt == "JPEG":
-                    image.draft("RGB", (max(1, width // 8), max(1, height // 8)))  # Whole stream, an eighth the size.
-                image.load()
+        # A full decode too: a PNG can carry correct CRCs around data that is not valid zlib.
+        with Image.open(io.BytesIO(body), formats=FORMATS) as image:
+            if fmt == "JPEG":
+                image.draft("RGB", (max(1, width // 8), max(1, height // 8)))  # Whole stream, an eighth the size.
+            image.load()
     except BadImage:
         raise
     except Exception as error:  # Untrusted bytes: any parser failure is a bad image, never a server error.
@@ -133,7 +135,9 @@ def _bind_address(host: str, port: int):
     if host.strip() in WILDCARDS:
         raise ValueError("listen address must be one address, not empty or a wildcard")
     family, _, _, _, address = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0]
-    if ipaddress.ip_address(address[0].split("%")[0]).is_unspecified:
+    ip = ipaddress.ip_address(address[0].split("%")[0])
+    mapped = getattr(ip, "ipv4_mapped", None)  # ::ffff:0.0.0.0 listens on every IPv4 address.
+    if ip.is_unspecified or (mapped is not None and mapped.is_unspecified):
         raise ValueError("listen address must be one address, not a wildcard")
     return family, address
 
@@ -240,7 +244,12 @@ class _Handler(BaseHTTPRequestHandler):
         except Unavailable:
             return 503, {"error": "helper unavailable"}, length
         try:
-            return 200, future.result(), length
+            # Bounded: a page never holds its request thread longer than a worker start plus one op.
+            return 200, future.result(timeout=front.op_timeout + front.connect_timeout), length
+        except FutureTimeout:
+            return 503, {"error": "helper unavailable"}, length
+        except Refused:
+            return 422, {"error": "the helper could not read this page"}, length
         except Unavailable:
             return 503, {"error": "helper unavailable"}, length
 
@@ -263,10 +272,12 @@ class _Handler(BaseHTTPRequestHandler):
 
 class FrontEnd:
     def __init__(self, cfg: Config, launch: Launch = default_launch, *, clock=time.monotonic,
-                 patch_wait_s: float = PATCH_WAIT_S, connect_timeout: float = 60.0, op_timeout: float = 600.0):
+                 patch_wait_s: float = PATCH_WAIT_S, connect_timeout: float = 60.0, op_timeout: float = 600.0,
+                 drain_s: float = DRAIN_S):
         self._family, self._address = _bind_address(cfg.listen_host, cfg.listen_port)  # Before anything is made.
         self.cfg = cfg
         self.patch_wait_s = patch_wait_s
+        self.connect_timeout, self.op_timeout, self.drain_s = connect_timeout, op_timeout, drain_s
         self.lifecycle = Lifecycle(cfg, launch, connect_timeout=connect_timeout, op_timeout=op_timeout)
         self.store = PageStore(clock=clock)
         self.dispatcher = Dispatcher(self.lifecycle, self.store)
@@ -291,6 +302,12 @@ class FrontEnd:
         log.info("front end listening on port %d", self.http_address[1])
 
     def close(self) -> None:
+        """Stop: new pages get 503 at once; step-2 work already taken finishes and its patches stay served for up
+        to `drain_s` in all (under launchd's ExitTimeOut); then everything ends."""
+        deadline = time.monotonic() + self.drain_s
+        self.dispatcher.close(self.drain_s)  # The LAN listener stays up meanwhile, so patches can be fetched.
+        while self.store.unfetched() and time.monotonic() < deadline:
+            time.sleep(0.05)
         self._stopping.set()
         if self._http is not None:
             self._http.shutdown()
@@ -314,6 +331,7 @@ class FrontEnd:
             return 504, {"error": "cleanup not done"}
         if entry.failed:
             return 404, {"error": "unknown page"}
+        entry.fetched = True
         return 200, {"patches": [dict(region_id=p["region_id"], x=p["x"], y=p["y"], w=p["w"], h=p["h"],
                                       png=base64.b64encode(p["png"]).decode()) for p in entry.patches]}
 

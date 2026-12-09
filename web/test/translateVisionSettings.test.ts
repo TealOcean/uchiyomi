@@ -120,3 +120,13 @@ test('a PUT answer for the same helper settings keeps the health the last GET fo
   assert.equal(keepHealth(undefined, next).vision?.health, null);
   assert.match(read('components/TranslateSettings.tsx'), /qc\.setQueryData\(KEY, \(prev: TranslateEngine \| undefined\) => keepHealth\(prev, next\)\)/);
 });
+
+test('with the helper configured, the row no longer says pages never leave this server: it says where they go', () => {
+  setActiveDict({});
+  const helper = render(vision());
+  assert.ok(!helper.includes('pages never leave it'), 'the helper reads pages on another computer');
+  assert.match(helper, /Japanese, Chinese, Korean and English pages are read by the page-vision helper on another computer/);
+  for (const off of [undefined, vision({ configured: false, source: null, url: null, keySet: false, health: null })]) {
+    assert.match(render(off), /Runs on this server: pages never leave it\./);
+  }
+});

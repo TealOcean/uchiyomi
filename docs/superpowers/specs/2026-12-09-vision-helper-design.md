@@ -141,6 +141,9 @@ page is in step 1 or 2; new pages start it again).
 - **Memory guard:** if the model process's physical footprint passes `max_gb` (default 10), the front end lets the
   current page finish and restarts it.
 - **Crash:** a model process that dies mid-page fails that page with 503 and is started fresh on the next.
+- **Refused page:** a page the model process ran on and could not process (for example image data that will not
+  decode) is answered 422, so uchiyomi records it as failed instead of waiting for the helper; 503 means only that the
+  model process crashed, could not be reached or timed out (review round 1, 2026-12-09).
 
 ### Menu bar app
 
@@ -158,7 +161,9 @@ page is in step 1 or 2; new pages start it again).
 
 - Status from the control socket every 5 s; the icon differs for each state.
 - **Start / Stop** turn the front end's login agent on and off. Stop ends the front end and the model process;
-  uchiyomi then shows pages as waiting for the helper (owner, 2026-12-09). Stop lasts until Start, across logins
+  uchiyomi then shows pages as waiting for the helper (owner, 2026-12-09). Before it exits, the front end refuses
+  reads still queued and gives cleanup already under way up to 20 s to finish and be fetched (launchd's ExitTimeOut is
+  30 s), so a Stop seldom costs a page its patches (review round 1). Stop lasts until Start, across logins
   and reboots (my call): it uses `launchctl disable` plus `bootout`, Start `enable` plus `bootstrap`, and
   `uninstall.sh` clears the disabled entry and checks it is gone.
 - **Unload models now** sends `unload`; the front end stays up.

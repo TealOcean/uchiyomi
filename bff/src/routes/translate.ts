@@ -6,7 +6,7 @@ import { engineStatus, pickSize, removeEngine, startDownload, stopEngine } from 
 import type { EngineSize } from '../lib/translate/pin';
 import { readerLang } from '../lib/translate/pages';
 import { RENDER_VERSION } from '../lib/translate/render';
-import { clearQueue, engineKey, pagesWanted, queueProblem, requestPages, translateOn } from '../lib/translate/queue';
+import { clearQueue, engineKey, pagesWanted, queueProblem, requestPages, resumeQueue, translateOn } from '../lib/translate/queue';
 import { wakeVisionWait } from '../lib/translate/visionRetry';
 import { openVisionRow, sealVisionKey, storedVisionRow, visionSettings } from '../lib/translate/visionSettings';
 import { healthOnGet, helperHealth, planVisionSave, visionView } from './translateVision';
@@ -141,6 +141,8 @@ export default async function translateRoutes(app: FastifyInstance) {
       await q('UPDATE server_settings SET translate_pages = $1, updated_at = now() WHERE id = 1', [enabled]);
       if (!enabled) { clearQueue(); stopEngine(); }
     }
+    // A turned-down key stopped the queue: the pages still waiting go with the new settings, without a reader asking.
+    if (vision) resumeQueue();
     return adminStatus();
   });
 }

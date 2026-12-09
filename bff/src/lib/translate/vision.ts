@@ -37,7 +37,8 @@ export interface VisionRegion {
 
 export interface VisionPage { pageId: string; width: number; height: number; regions: VisionRegion[] }
 export interface Patch { regionId: string; x: number; y: number; w: number; h: number; png: Buffer }
-export interface VisionHealth { state: string; loaded_at: number | null; pages_served: number; version: string }
+/** `loaded_at`: when the model worker started (ISO 8601), or null when none runs. */
+export interface VisionHealth { state: string; loaded_at: string | null; pages_served: number; version: string }
 
 /** What a stored region keeps of the helper's: enough to draw from (renderVision.ts) and to match its patch. */
 export interface VisionData {
@@ -59,7 +60,10 @@ export class VisionDown extends Error {
 export class VisionRejected extends Error {
   constructor() { super('helper key rejected'); this.name = 'VisionRejected'; }
 }
-/** The helper refused this page (400, 413), or answered with something this client does not understand. */
+/**
+ * The helper refused this page (400, 413; 422 when its worker ran and could not read it), or answered with something
+ * this client does not understand: the page is recorded as failed, never retried as if the helper were down.
+ */
 export class VisionRefused extends Error {
   constructor(detail: string) { super(`the page-vision helper refused the page (${detail})`); this.name = 'VisionRefused'; }
 }

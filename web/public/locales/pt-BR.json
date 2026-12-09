@@ -2,7 +2,7 @@
   "_meta": {
     "language": "pt-BR",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4856
+    "strings": 4857
   },
   "1 check found something": "1 verificação encontrou algo",
   "1 member": "1 membro",
@@ -4073,6 +4073,7 @@
   "The server reads the speech bubbles and writes them in {language}, a page every few seconds from the one you are on. Remembered for this title.": "O servidor lê os balões de fala e os escreve em {language}, uma página a cada poucos segundos a partir daquela em que você está. Lembrado para este título.",
   "Translating… {done}/{total}": "Traduzindo… {done}/{total}",
   "Runs on this server: pages never leave it.": "Roda neste servidor: as páginas nunca saem dele.",
+  "Japanese, Chinese, Korean and English pages are read by the page-vision helper on another computer; the rest stay on this server.": "As páginas em japonês, chinês, coreano e inglês são lidas pelo assistente de visão de páginas em outro computador; as demais ficam neste servidor.",
   "Readers turn it on for a series in the reader’s settings, and pages are translated into their language as they read.": "Cada leitor ativa para uma série nas configurações do leitor, e as páginas são traduzidas para o idioma dele durante a leitura.",
   "Translation stopped.": "A tradução parou.",
   "Remove the translation engine": "Remover o motor de tradução",

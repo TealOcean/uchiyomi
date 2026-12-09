@@ -2,12 +2,13 @@
 
 import sys
 import threading
+import time
 
 import pytest
 
 from fakes import (Launcher, Script, bubble_page, config, make_root, remove_root, wait_until)
 from vhelper.lifecycle import Lifecycle, WorkerFailed
-from vhelper.pages import Dispatcher, PageStore, QueueFull, Unavailable
+from vhelper.pages import Dispatcher, PageStore, QueueFull, Refused, Unavailable
 
 
 @pytest.fixture
@@ -255,7 +256,7 @@ def test_worker_crash_mid_clean_drops_page(parts):
     assert len(launcher.calls) == 2
 
 
-def test_worker_error_reply_is_unavailable(parts):
+def test_worker_error_reply_is_refused(parts):
     script, _, lifecycle, _, dispatcher = parts()
     original = script.handle
 
@@ -264,7 +265,7 @@ def test_worker_error_reply_is_unavailable(parts):
             return {"error": "RuntimeError"}, b""
         return original(number, header, body)
     script.handle = failing
-    with pytest.raises(Unavailable):
+    with pytest.raises(Refused):  # The page, not the worker: 422, never retried as if the helper were down.
         dispatcher.read("ja", b"1")
     assert lifecycle.state() == "started"  # A worker that answered is still usable.
 
@@ -386,3 +387,66 @@ def test_unload_waits_for_queued_clean(parts):
     assert entry is not None and entry.done.is_set() and entry.patches
     assert [op for _, op, _ in ops(script) if op in ("read", "clean")] == ["read", "clean"]
     assert lifecycle.state() == "idle" and len(launcher.calls) == 1
+
+
+def test_unexpected_error_fails_only_that_job(parts, monkeypatch, caplog):
+    """M2: an exception nobody expected (here PermissionError from preparing the run folder) fails that job with
+    Unavailable and frees its slot; the dispatcher thread lives on and the next page is read. The log names the
+    exception type, never its message or the page."""
+    import vhelper.lifecycle as lifecycle_module
+    real, raised = lifecycle_module.ensure_run, []
+
+    def flaky(path):
+        if not raised:
+            raised.append(True)
+            raise PermissionError("SECRET-DETAIL")
+        return real(path)
+    monkeypatch.setattr(lifecycle_module, "ensure_run", flaky)
+    _, _, _, _, dispatcher = parts()
+    with dispatcher.reserve() as ticket:
+        first = dispatcher.submit(ticket, "ja", b"1")
+    with pytest.raises(Unavailable):
+        first.result(timeout=5)
+    assert dispatcher.waiting == 0
+    with dispatcher.reserve() as ticket:
+        second = dispatcher.submit(ticket, "ja", b"1")
+    assert second.result(timeout=5)["width"] == 300
+    text = "\n".join(record.getMessage() for record in caplog.records)
+    assert "PermissionError" in text and "SECRET-DETAIL" not in text
+
+
+def test_close_finishes_cleans_and_refuses_queued_reads(parts):
+    """M1: on close, a clean in flight finishes (its patches are kept) and a read still queued is refused."""
+    script, _, lifecycle, store, dispatcher = parts()
+    gate = script.gate("clean")
+    page = dispatcher.read("ja", b"1")
+    assert script.arrived["clean"].wait(5)
+    with dispatcher.reserve() as ticket:
+        queued = dispatcher.submit(ticket, "ja", b"2")
+    closer = threading.Thread(target=dispatcher.close)
+    closer.start()
+    with pytest.raises(Unavailable):
+        queued.result(timeout=5)
+    gate.set()
+    closer.join(10)
+    assert not closer.is_alive()
+    entry = store.get(page["page_id"])
+    assert entry is not None and entry.done.is_set() and not entry.failed and len(entry.patches) == 1
+    assert lifecycle.state() == "idle"
+
+
+def test_close_gives_up_on_cleans_after_the_limit(parts):
+    script, _, lifecycle, store, dispatcher = parts()
+    gate = script.gate("clean")
+    page = dispatcher.read("ja", b"1")
+    assert script.arrived["clean"].wait(5)
+    started = time.monotonic()
+    closer = threading.Thread(target=dispatcher.close, kwargs={"drain_s": 0.3})
+    closer.start()
+    # The fake worker sits in its gate until released; a real one dies on the SIGTERM close sends.
+    assert wait_until(lambda: dispatcher._closed)
+    gate.set()
+    closer.join(10)
+    assert not closer.is_alive() and time.monotonic() - started < 5
+    assert store.get(page["page_id"]) is None  # Failed: step 2 answers 404 rather than waiting.
+    assert lifecycle.state() == "idle"

@@ -34,7 +34,7 @@ const AdmZip = require('adm-zip');
 
 const JA = 's_tv_ja', FR = 's_tv_fr';
 const A = 'b_tv_ja1', F = 'b_tv_fr1';
-const USER = 'tv-member';
+const USER = 'tv-member', ADMIN = 'tv-admin';
 const KEY = 'test-helper-key-0123456789abcdefghijklmnop';
 const OTHER_KEY = 'test-helper-key-zyxwvutsrqponmlkjihgfedcba';
 const PNG_PATCH = Buffer.from('89504e470d0a1a0a0000000d4948445200000001', 'hex');
@@ -43,8 +43,9 @@ let q: any, app: any, sharp: any;
 let engine: typeof import('../src/lib/translate/engine');
 let queue: typeof import('../src/lib/translate/queue');
 let retry: typeof import('../src/lib/translate/visionRetry');
-let userId = '';
+let userId = '', adminId = '';
 const as = () => ({ authorization: `Bearer ${app.jwt.sign({ sub: userId, role: 'user' })}` });
+const asAdmin = () => ({ authorization: `Bearer ${app.jwt.sign({ sub: adminId, role: 'admin' })}` });
 
 /** What happened, in order: 'ocr', 'chat', 'helper:<method> <url>'. */
 const events: string[] = [];
@@ -147,7 +148,7 @@ before(async () => {
   retry._setVisionClockForTests({ now: () => clock, sleep: async (ms) => { waits.push(ms); clock += ms; } });
 
   await q('DELETE FROM lib_series WHERE id = ANY($1)', [[JA, FR]]);
-  await q('DELETE FROM users WHERE username = $1', [USER]);
+  await q('DELETE FROM users WHERE username = ANY($1)', [[USER, ADMIN]]);
   for (const [series, book, lang, folder] of [[JA, A, 'ja', 'T!tv/Ribbon'], [FR, F, 'fr', 'T!tv/Ruban']] as const) {
     await cbz(book, folder);
     await q(`INSERT INTO lib_series (id, source, title, folder, books_count, lang) VALUES ($1,'T!tv',$2,$3,1,$4)`, [series, folder, folder, lang]);
@@ -155,6 +156,7 @@ before(async () => {
       [book, series, `${folder}/${book}.cbz`, join(ROOT, 'dl')]);
   }
   userId = (await q(`INSERT INTO users (display_name, username, role, password_hash, auth_kind) VALUES ($1,$1,'user','x','password') RETURNING id`, [USER]))[0].id;
+  adminId = (await q(`INSERT INTO users (display_name, username, role, password_hash, auth_kind) VALUES ($1,$1,'admin','x','password') RETURNING id`, [ADMIN]))[0].id;
 
   const Fastify = (await import('fastify')).default;
   const jwt = (await import('@fastify/jwt')).default;
@@ -193,7 +195,7 @@ after(async () => {
   for (const s of sockets) s.destroy();
   await new Promise<void>((r) => helper.close(() => r()));
   await q('DELETE FROM lib_series WHERE id = ANY($1)', [[JA, FR]]).catch(() => {});
-  await q('DELETE FROM users WHERE username = $1', [USER]).catch(() => {});
+  await q('DELETE FROM users WHERE username = ANY($1)', [[USER, ADMIN]]).catch(() => {});
   rmSync(ROOT, { recursive: true, force: true });
 });
 
@@ -326,10 +328,10 @@ test('the key turned down: "helper key rejected", the page stays queued, and not
   assert.equal(events.length, 1, 'no retry while the settings are the same');
   assert.equal(queue.queueProblem(), 'helper key rejected');
   assert.deepEqual(waits, [], 'not paced as down either');
-  // A new key: the page goes.
+  // A new key saved on the admin page: the page goes from the save alone, with no reader asking again.
   step1 = [readOk];
-  await setHelper(helperUrl, OTHER_KEY);
-  await ask(A);
+  const saved = await app.inject({ method: 'PUT', url: '/api/admin/translate', headers: asAdmin(), payload: { vision: { url: helperUrl, key: OTHER_KEY } } });
+  assert.equal(saved.statusCode, 200);
   await queue._queueSettled();
   assert.equal((await rows(A))[0]?.status, 'done');
   assert.equal(helperAuth.at(-1), `Bearer ${OTHER_KEY}`);

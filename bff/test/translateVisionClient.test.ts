@@ -9,7 +9,7 @@ import {
   type VisionRegion,
 } from '../src/lib/translate/vision';
 import { pickVisionSettings } from '../src/lib/translate/visionSettings';
-import { backoffMs } from '../src/lib/translate/visionRetry';
+import { _resetVisionRetry, backoffMs, visionBlocked } from '../src/lib/translate/visionRetry';
 
 const KEY = 'test-key-0123456789-abcdefghijklmnopqrstuvwxyz';
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
@@ -109,8 +109,9 @@ test('a refused connection and a dropped one are VisionDown, with no address or 
   await assert.rejects(readPage(cfg(), PNG, 'ja'), (e: Error) => e instanceof VisionDown);
 });
 
-test('a page the helper will not take (400, 413) is VisionRefused, not a reason to wait', async () => {
-  for (const status of [400, 413]) {
+test('a page the helper will not take (400, 413, 422) is VisionRefused, not a reason to wait', async () => {
+  // 422: the helper's worker ran and refused this page; retrying it would hold the queue forever.
+  for (const status of [400, 413, 422]) {
     answer = (_s, res) => json(res, status, { error: 'bad page' });
     await assert.rejects(readPage(cfg(), PNG, 'ja'), (e: Error) => e instanceof VisionRefused && !(e instanceof VisionDown), `status ${status}`);
   }
@@ -150,8 +151,9 @@ test('a page id the client would have to escape is never sent', async () => {
 });
 
 test('health returns what the helper says', async () => {
-  answer = (_s, res) => json(res, 200, { state: 'started', loaded_at: 12, pages_served: 3, version: '0.1.0' });
-  assert.deepEqual(await health(cfg()), { state: 'started', loaded_at: 12, pages_served: 3, version: '0.1.0' });
+  const said = { state: 'started', loaded_at: '2026-12-09T10:00:00+00:00', pages_served: 3, version: '0.1.0' };
+  answer = (_s, res) => json(res, 200, said);
+  assert.deepEqual(await health(cfg()), said);
 });
 
 test('the helper reads Japanese, Chinese, Korean and English; everything else keeps today\'s path', () => {
@@ -191,4 +193,28 @@ test('stored regions: box, lines from blocks, letter from the blocks\' short sid
   assert.equal(sfx.source, '');
   assert.equal(sfx.vision?.cls, 'sfx');
   assert.equal(sfx.vision?.shape, undefined);
+});
+
+test('a 401 at step 2 keeps the paid-for page: stored without patches, and the rejection is noted for the next page', async () => {
+  // pagesVision.ts imports the database module (checked when loaded); nothing here queries it.
+  process.env.DATABASE_URL ||= 'postgres://unused/unused';
+  process.env.JWT_SECRET ||= 'test-secret-for-vision-client-tests';
+  const { translateWithHelper } = await import('../src/lib/translate/pagesVision');
+  const sharp = (await import('sharp')).default;
+  const page = await sharp({ create: { width: 300, height: 400, channels: 3, background: '#ffffff' } }).png().toBuffer();
+  answer = (s, res) => s.method === 'POST'
+    ? json(res, 200, { page_id: 'p1', width: 300, height: 400, regions: [region({ id: 'r1', cls: 'caption', text: '東京' })] })
+    : json(res, 401, { error: 'unauthorized' });
+  let chats = 0;
+  const model = { chat: async () => { chats += 1; return { text: JSON.stringify({ lines: ['Tokyo'], names: [] }), timings: {} }; } };
+  _resetVisionRetry();
+  try {
+    const out = await translateWithHelper(cfg(), page, 'ja', 'en', model as any, async () => ({ sourceLang: 'ja', names: [], previous: [] }));
+    assert.equal(out.patches, null);
+    assert.deepEqual(out.regions.map((r) => r.text), ['Tokyo']);
+    assert.equal(chats, 1);
+    assert.deepEqual(visionBlocked(cfg()), { why: 'rejected' }, 'the queue holds the next page as "helper key rejected"');
+  } finally {
+    _resetVisionRetry();
+  }
 });
