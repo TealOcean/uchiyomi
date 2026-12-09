@@ -266,6 +266,49 @@ function centredRect(m: Mask, aspect: number): Region['box'] {
   return best;
 }
 
+/** Grow from the source text, favouring each aspect until the outline blocks that direction. */
+function textRooms(m: Mask, anchor: Region['box'], letter: number): Region['box'][] {
+  const start: Region['box'] = [Math.max(m.bounds[0], Math.ceil(anchor[0])), Math.max(m.bounds[1], Math.ceil(anchor[1])),
+    Math.min(m.bounds[2], Math.floor(anchor[2])), Math.min(m.bounds[3], Math.floor(anchor[3]))];
+  if (start[2] <= start[0] || start[3] <= start[1]) return [];
+  // OCR unclip padding can cross a tight outline. Remove at most the detector's padding, as maskIn does.
+  const inset = Math.max(0, Math.round(0.3 * letter));
+  for (let n = 0; n < inset && !insideRect(m, start); n++) {
+    if (start[2] - start[0] > 1) start[0]++;
+    if (start[2] - start[0] > 1) start[2]--;
+    if (start[3] - start[1] > 1) start[1]++;
+    if (start[3] - start[1] > 1) start[3]--;
+  }
+  // A union crossing a concavity beyond the padding still needs the centroid fallbacks.
+  if (!insideRect(m, start)) return [];
+  const rooms: Region['box'][] = [];
+  for (const aspect of [1, 1.5, (m.bounds[2] - m.bounds[0]) / (m.bounds[3] - m.bounds[1])]) {
+    const room: Region['box'] = [...start];
+    const blocked = [false, false, false, false];
+    const grow = (side: number) => {
+      if (blocked[side]) return;
+      const strip: Region['box'] = [...room];
+      if (side === 0) { strip[2] = room[0]; strip[0]--; }
+      else if (side === 1) { strip[3] = room[1]; strip[1]--; }
+      else if (side === 2) { strip[0] = room[2]; strip[2]++; }
+      else { strip[1] = room[3]; strip[3]++; }
+      // Only the new edge needs checking: all previously included pixels are inside already.
+      if (!insideRect(m, strip)) { blocked[side] = true; return; }
+      room[side] += side < 2 ? -1 : 1;
+    };
+    while (!blocked.every(Boolean)) {
+      const wider = room[2] - room[0] < (room[3] - room[1]) * aspect;
+      if ((wider && !(blocked[0] && blocked[2])) || (blocked[1] && blocked[3])) {
+        grow(0); grow(2);
+      } else {
+        grow(1); grow(3);
+      }
+    }
+    rooms.push(room);
+  }
+  return rooms;
+}
+
 /**
  * The largest integer lettering that fits. A floor based on padded OCR thickness scaled large scans into thin strips,
  * so the search goes down to nine. Words stay whole whenever they fit at a readable size: letting a break win on size
@@ -375,7 +418,9 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
     let areas: Region['box'][];
     if (first.mask) {
       const { mask } = first;
-      areas = [innerRect(mask), centredRect(mask, 1), centredRect(mask, 1.5)];
+      const anchor: Region['box'] = [Math.min(...g.map((s) => s.box[0])), Math.min(...g.map((s) => s.box[1])),
+        Math.max(...g.map((s) => s.box[2])), Math.max(...g.map((s) => s.box[3]))];
+      areas = [...textRooms(mask, anchor, letter), innerRect(mask), centredRect(mask, 1), centredRect(mask, 1.5)];
     } else {
       // Not in a closed bubble: a caption or a sound effect drawn on the art. A few characters (咚咚, ドン) are a sound
       // effect, left as drawn; anything longer is a caption, set in a rounded box.

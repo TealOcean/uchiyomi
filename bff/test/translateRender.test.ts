@@ -185,6 +185,46 @@ test('a page keeps its format, and a region with nothing to say changes nothing'
 /** A white page drawn from SVG shapes, and ink counted in rectangles of it. */
 const svgPage = async (shapes: string, width = W, height = H) => sharp(Buffer.from(`<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg"><rect width="${width}" height="${height}" fill="white"/>${shapes}</svg>`)).png().toBuffer();
 
+test('a crescent-shaped bubble gets a room over its text', async () => {
+  // A closed C: its area centroid is in the open middle, to the right of the left arm holding the text.
+  const before = await svgPage([
+    '<rect width="400" height="300" fill="#888"/>',
+    '<path d="M80 40 H260 V85 H130 V215 H260 V260 H80 Z" fill="white" stroke="black" stroke-width="4"/>',
+    '<rect x="96" y="100" width="16" height="100" fill="black"/>',
+  ].join(''));
+  const column: Region['box'] = [88, 90, 120, 210];
+  const report: GroupReport[] = [];
+  await renderPage(before, [region({ box: column, text: 'Hi', letter: 16 })], 'en', FIXTURE_FONTS, report);
+  assert.equal(report.length, 1);
+  const entry = report[0];
+  assert.equal(entry.mask?.centroidInside, false);
+  assert.equal(entry.outcome, 'fit');
+  assert.ok(entry.room && entry.room[1] >= 0.6 * (column[3] - column[1]), `room height: ${entry.room?.[1]}`);
+  assert.ok(entry.textRect && entry.textRect[0] >= 83 && entry.textRect[2] <= 128,
+    'the translation stays in the arm containing the source');
+});
+
+test('a padded text box crossing a tight arm still gets a room over its text', async () => {
+  const before = await svgPage([
+    '<rect width="400" height="300" fill="#888"/>',
+    '<path d="M80 40 H260 V85 H130 V215 H260 V260 H80 Z" fill="white" stroke="black" stroke-width="4"/>',
+    '<rect x="96" y="100" width="16" height="100" fill="black"/>',
+  ].join(''));
+  const column: Region['box'] = [88, 90, 124, 210];
+  const letter = 16, pad = Math.round(0.3 * letter);
+  // The detector's 5 px padding reaches x=129, crossing the tight arm's right outline at x=128.
+  const box: Region['box'] = [column[0] - pad, column[1] - pad, column[2] + pad, column[3] + pad];
+  const report: GroupReport[] = [];
+  await renderPage(before, [region({ box, text: 'Hi', letter })], 'en', FIXTURE_FONTS, report);
+  assert.equal(report.length, 1);
+  const entry = report[0];
+  assert.equal(entry.mask?.centroidInside, false);
+  assert.equal(entry.outcome, 'fit');
+  assert.ok(entry.room && entry.room[1] >= 0.6 * (column[3] - column[1]), `room height: ${entry.room?.[1]}`);
+  assert.ok(entry.textRect && entry.textRect[0] >= 83 && entry.textRect[2] <= 128,
+    'the translation stays in the arm containing the source');
+});
+
 test('letters with a dark outline are not bubbles', async () => {
   const before = await svgPage('<rect width="400" height="300" fill="#888"/>' +
     [160, 190, 220].map((x) => `<rect x="${x}" y="115" width="24" height="24" fill="white" stroke="black" stroke-width="4"/>`).join(''));
