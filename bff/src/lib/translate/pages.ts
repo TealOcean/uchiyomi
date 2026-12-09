@@ -7,7 +7,8 @@ import { seriesLanguage } from '../seriesLang';
 import { bubblesOf, ocrLooksUnreliable } from './bubbles';
 import { acquireEngine, translateDir } from './engine';
 import { answerSchema, pageText, parseAnswer, systemPrompt, type Name } from './prompt';
-import { renderPage, type Region } from './render';
+import type { Region } from './render';
+import { drawTranslated } from './renderVision';
 import { storeWithPatches, translateWithHelper } from './pagesVision';
 import { VisionDown, type Patch } from './vision';
 import { VISION_SUFFIX, visionSettings } from './visionSettings';
@@ -119,14 +120,26 @@ export async function recordFailure(bookId: string, pageNo: number, lang: string
     [bookId, pageNo, lang, engine, error.slice(0, 300)]);
 }
 
-/** A page's done translation into `lang` by `engine`, with its stamp (ms, for the image URL), or null. */
-export async function doneTranslation(bookId: string, pageNo: number, lang: string, engine: string): Promise<{ at: string; regions: Region[] } | null> {
-  return one<{ at: string; regions: Region[] }>(
+/**
+ * A page's done translation into `lang` by `engine`, with its stamp (ms, for the image URL), or null. A page read by the
+ * page-vision helper comes with its caption patches (stored with the translation, so the stamp covers them too).
+ */
+export async function doneTranslation(bookId: string, pageNo: number, lang: string, engine: string): Promise<{ at: string; regions: Region[]; patches: Patch[] } | null> {
+  const done = await one<{ at: string; regions: Region[] }>(
     `SELECT (extract(epoch FROM created_at) * 1000)::bigint::text AS at, regions FROM page_translations
       WHERE book_id = $1 AND page = $2 AND lang = $3 AND engine = $4 AND status = 'done'`, [bookId, pageNo, lang, engine]);
+  if (!done) return null;
+  if (!(done.regions ?? []).some((r) => r.vision)) return { ...done, patches: [] };
+  const rows = await q<{ region_id: string; x: number; y: number; w: number; h: number; png: Buffer }>(
+    `SELECT region_id, x, y, w, h, png FROM page_translation_patches WHERE book_id = $1 AND page = $2 AND lang = $3 AND engine = $4`,
+    [bookId, pageNo, lang, engine]);
+  return { ...done, patches: rows.map((p) => ({ regionId: p.region_id, x: p.x, y: p.y, w: p.w, h: p.h, png: p.png })) };
 }
 
-/** The translated picture of a done page: its stored regions drawn over the page as stored. */
-export async function drawPage(pageBytes: Buffer, regions: Region[], lang: string): Promise<{ buffer: Buffer; contentType: string }> {
-  return renderPage(pageBytes, regions, lang, path.join(translateDir(), 'pack', 'fonts'));
+/**
+ * The translated picture of a done page: its stored regions drawn over the page as stored. A page read by the helper
+ * is drawn from its regions and `patches` (renderVision.ts); any other page exactly as render.ts draws it.
+ */
+export async function drawPage(pageBytes: Buffer, regions: Region[], lang: string, patches: Patch[] = []): Promise<{ buffer: Buffer; contentType: string }> {
+  return drawTranslated(pageBytes, regions, patches, lang, path.join(translateDir(), 'pack', 'fonts'));
 }

@@ -217,6 +217,10 @@ test('a Japanese page goes to the helper: its regions are stored, sound effects 
   assert.deepEqual(Buffer.from(patch.png), PNG_PATCH);
   // The reader is told the page is done, under the helper's key.
   assert.deepEqual(Object.keys((await status(A)).pages), ['1']);
+  // The picture is drawn with them: the done translation brings its patches along (pages.ts drawPage).
+  const { doneTranslation } = await import('../src/lib/translate/pages');
+  const done = await doneTranslation(A, 1, 'en', 'small-v1-vision');
+  assert.deepEqual(done?.patches.map((p) => [p.regionId, p.x, p.y, p.w, p.h, Buffer.from(p.png).equals(PNG_PATCH)]), [['r1', 20, 300, 100, 40, true]]);
   // Patches go with their translation.
   await q('DELETE FROM page_translations WHERE book_id = $1', [A]);
   assert.equal((await patchRows(A)).length, 0);

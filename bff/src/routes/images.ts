@@ -879,7 +879,7 @@ export const serveLibBookPage = async (req: FastifyRequest, reply: FastifyReply,
       return serveImage(req, reply, `lib-page:${id}:${pageNo}:tl${tl}:${engine}:r${RENDER_VERSION}:${done.at}${fit ? `:fit${fit}` : ''}:${fileVersion}`, async () => {
         const page = await currentPage();
         if (!page) throw Object.assign(new Error('no page'), { statusCode: 404 });
-        const drawn = await drawPage(page.bytes, done.regions, tl);
+        const drawn = await drawPage(page.bytes, done.regions, tl, done.patches);
         return fit ? pageForScreen(drawn.buffer, drawn.contentType, fit) : drawn;
       });
     }
