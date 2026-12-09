@@ -113,6 +113,10 @@ const waits: number[] = [];
 
 before(async () => {
   if (!DSN) return;
+  // The engine is offered only where a pack is published (Linux); borrow one so this also runs on a development Mac,
+  // as translateVision.test.ts does. Nothing is downloaded or started: the engine here is fakes.
+  const pin = require('../src/lib/translate/pin') as typeof import('../src/lib/translate/pin');
+  if (!pin.PACKS[pin.platformKey()]) pin.PACKS[pin.platformKey()] = pin.PACKS['linux-arm64'];
   sharp = (await import('sharp')).default;
   helper = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
