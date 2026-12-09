@@ -1,5 +1,5 @@
 import { health, type VisionConfig } from '../lib/translate/vision';
-import { DOWN_PROBLEM, REJECTED_PROBLEM } from '../lib/translate/visionRetry';
+import { DOWN_PROBLEM, REJECTED_PROBLEM, clearVisionRejected } from '../lib/translate/visionRetry';
 import type { VisionSettings } from '../lib/translate/visionSettings';
 
 /**
@@ -75,6 +75,14 @@ export async function helperHealth(cfg: VisionConfig, opts: { timeoutMs?: number
   } catch (error) {
     return (error as Error)?.name === 'VisionRejected' ? 'rejected' : 'down';
   }
+}
+
+/**
+ * A health check that found the helper started or idle with the current settings took their key: a 401 learnt for
+ * them (the key fixed on the helper's side) is over. True when one was, so the queue's waiting pages can go again.
+ */
+export function healthClearsRejection(cfg: VisionConfig, h: HelperHealth): boolean {
+  return (h === 'started' || h === 'idle') && clearVisionRejected(cfg);
 }
 
 /**

@@ -18,7 +18,7 @@ from PIL import Image
 import pytest
 
 from vbench.layout import CLASSES, SIDE
-from vhelper import worker
+from vhelper import frames, worker
 from vhelper.frames import recv_frame, send_frame
 
 W = H = 400
@@ -236,18 +236,21 @@ def test_drop_and_stats(monkeypatch):
     assert call(w, {"op": "stats"}) == ({"footprint_gb": None, "pages": 1, "held": 0}, b"")
 
 
-@pytest.mark.parametrize("header,body", [
-    ({"op": "read", "page_id": "p1", "lang": "fr"}, "page"),
-    ({"op": "read", "page_id": "../p1", "lang": "ja"}, "page"),
-    ({"op": "read", "page_id": "p1", "lang": "ja"}, b"not an image"),
-    ({"op": "read", "page_id": "p1", "lang": "ja"}, b""),
-    ({"op": "explode"}, b""),
+# `page: True` marks a problem with the page itself (the front end answers 422); anything else is the helper's own
+# failure (503).
+@pytest.mark.parametrize("header,body,page", [
+    ({"op": "read", "page_id": "p1", "lang": "fr"}, "page", True),
+    ({"op": "read", "page_id": "../p1", "lang": "ja"}, "page", False),
+    ({"op": "read", "page_id": "p1", "lang": "ja"}, b"not an image", True),
+    ({"op": "read", "page_id": "p1", "lang": "ja"}, b"", True),
+    ({"op": "explode"}, b"", False),
 ])
-def test_bad_requests_are_type_only_errors(header, body):
+def test_bad_requests_are_type_only_errors(header, body, page):
     models = FakeModels(ITEMS)
     w = worker.Worker(models)
     reply, data = call(w, header, png(lettered()) if body == "page" else body)
-    assert set(reply) == {"error"} and data == b""
+    assert set(reply) == ({"error", "page"} if page else {"error"}) and data == b""
+    assert isinstance(reply["error"], str) and reply.get("page", True) is True
     assert models.events == []  # Refused before any model loads.
 
 
@@ -256,7 +259,36 @@ def test_gif_refused():
     Image.fromarray(lettered()).save(buffer, format="GIF")
     w = worker.Worker(FakeModels(ITEMS))
     reply, _ = call(w, {"op": "read", "page_id": "p1", "lang": "ja"}, buffer.getvalue())
-    assert set(reply) == {"error"}
+    assert set(reply) == {"error", "page"} and reply["page"] is True
+
+
+def test_page_over_pixel_limit_is_a_page_error(monkeypatch):
+    monkeypatch.setattr(worker, "MAX_PIXELS", W * H - 1)
+    reply, _ = call(worker.Worker(FakeModels(ITEMS)), {"op": "read", "page_id": "p1", "lang": "ja"},
+                    png(lettered()))
+    assert reply == {"error": "ValueError", "page": True}
+
+
+class BrokenModels(FakeModels):
+    def layout_runner(self):
+        raise RuntimeError("MPS backend out of memory")
+
+
+class BrokenReader(FakeReader):
+    def read(self, images):
+        raise RuntimeError("MPS kernel failed")
+
+
+def test_runtime_errors_are_not_page_errors():
+    """A model that fails to load or to run is the helper's problem: no `page` flag, so the page waits (503)."""
+    w = worker.Worker(BrokenModels(ITEMS))
+    assert call(w, {"op": "read", "page_id": "p1", "lang": "ja"}, png(lettered())) == ({"error": "RuntimeError"},
+                                                                                         b"")
+    models = FakeModels(ITEMS)
+    models.reader_instance = BrokenReader(models.events)
+    w = worker.Worker(models)
+    assert call(w, {"op": "read", "page_id": "p1", "lang": "ja"}, png(lettered())) == ({"error": "RuntimeError"},
+                                                                                         b"")
 
 
 def test_held_pages_capped():
@@ -374,6 +406,21 @@ def test_bad_frame_closes_connection_only(short_root):
     with connect(path) as client:  # Still serving.
         send_frame(client, {"op": "drop", "page_id": "p1"})
         assert recv_frame(client)[0] == {"size": 0}
+    thread.join(5)
+    assert errors == [] and not path.exists()
+
+
+def test_reply_too_big_to_frame_is_a_page_error(short_root, monkeypatch):
+    """A page whose readings outgrow a frame can't be sent back, however often it is retried: a page error."""
+    page = png(lettered())
+    _, data = worker.Worker(FakeModels(ITEMS)).handle({"op": "read", "page_id": "p1", "lang": "ja"}, page)
+    assert len(data) > len(page)
+    monkeypatch.setattr(frames, "MAX_BODY", len(page))  # The page fits; its regions don't.
+    path = short_root / "run" / "worker.sock"
+    thread, errors = serve_in_thread(path, worker.Worker(FakeModels(ITEMS)), 1)
+    with connect(path) as client:
+        send_frame(client, {"op": "read", "page_id": "p1", "lang": "ja"}, page)
+        assert recv_frame(client) == ({"error": "FrameError", "page": True, "size": 0}, b"")
     thread.join(5)
     assert errors == [] and not path.exists()
 

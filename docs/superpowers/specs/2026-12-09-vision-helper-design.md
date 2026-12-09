@@ -141,9 +141,12 @@ page is in step 1 or 2; new pages start it again).
 - **Memory guard:** if the model process's physical footprint passes `max_gb` (default 10), the front end lets the
   current page finish and restarts it.
 - **Crash:** a model process that dies mid-page fails that page with 503 and is started fresh on the next.
-- **Refused page:** a page the model process ran on and could not process (for example image data that will not
-  decode) is answered 422, so uchiyomi records it as failed instead of waiting for the helper; 503 means only that the
-  model process crashed, could not be reached or timed out (review round 1, 2026-12-09).
+- **Refused page:** only an error that comes from the page itself (image data that will not decode, over the pixel
+  limit, an unsupported language or format, or readings too big to send back) is answered 422, so uchiyomi records
+  the page as failed instead of waiting for the helper. Any other error in the model process (a model that fails to
+  load, a Torch/MPS runtime error, anything unexpected) is answered 503 like a crash, and the model process is ended
+  so the next page starts a fresh one; 503 also covers a model process that crashed, could not be reached or timed
+  out (review rounds 1 and 2, 2026-12-09).
 
 ### Menu bar app
 
@@ -165,7 +168,7 @@ page is in step 1 or 2; new pages start it again).
   reads still queued and gives cleanup already under way up to 20 s to finish and be fetched (launchd's ExitTimeOut is
   30 s), so a Stop seldom costs a page its patches (review round 1). Stop lasts until Start, across logins
   and reboots (my call): it uses `launchctl disable` plus `bootout`, Start `enable` plus `bootstrap`, and
-  `uninstall.sh` clears the disabled entry and checks it is gone.
+  `uninstall.sh` clears the disabled entry and checks it is gone. A fresh install needs only `bootstrap`.
 - **Unload models now** sends `unload`; the front end stays up.
 - Disabled items follow the state (Start only when Not Started, and so on).
 
@@ -182,7 +185,9 @@ As in the assessment's D section, without Ray: one root
 (`~/Library/Application Support/uchiyomi-vision/`: code, uv environment, weights, run folder), logs in
 `~/Library/Logs/uchiyomi-vision/`, two plists in `~/Library/LaunchAgents/`; `install.sh` writes a manifest;
 `uninstall.sh` dry-runs by default, `--yes` boots out both agents, stops processes proven ours, removes every listed
-path, and checks nothing remains. Weights are fetched with the kit's pinned fetch, or copied from a kept kit folder.
+path, and checks nothing remains. After a Stop, uninstall's `launchctl enable` (which clears the `disabled` entry)
+leaves an `enabled` override entry per label in launchd's per-user database; launchctl can't delete one, and it is
+harmless (it only says the label may load). Weights are fetched with the kit's pinned fetch, or copied from a kept kit folder.
 
 ### Logs
 

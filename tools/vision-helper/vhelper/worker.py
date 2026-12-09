@@ -10,7 +10,10 @@ to it with frames (`vhelper.frames`), one op per frame, many frames per connecti
   order, each `size` bytes: RGBA, alpha the caption's ink, cut to the ink's bounding box.
 - `{op: 'drop', page_id}` -> `{}`; `{op: 'stats'}` -> `{footprint_gb, pages, held}` (pages read since start,
   pages held now).
-- Any failure -> `{error: <exception type name>}`: never a message, which could carry page content.
+- Any failure -> `{error: <exception type name>}`: never a message, which could carry page content. A failure that
+  comes from the page itself (it won't decode, is over the pixel limit, has an unsupported language or format, or its
+  reply is too big to frame) adds `page: true`: retrying that page won't help. Without `page` (a model that fails to
+  load, a Torch/MPS runtime error, anything unexpected) the worker is at fault, and the front end replaces it.
 
 Pages are held in memory only, until `drop` (or until MAX_HELD newer pages push them out); nothing is written to
 disk. Torch's MPS cache is emptied after every op.
@@ -95,13 +98,25 @@ class RealModels:
             torch.mps.empty_cache()
 
 
+class PageError(Exception):
+    """The page itself can't be read; carries only the cause's type name, never a message."""
+
+    def __init__(self, name: str):
+        super().__init__(name)
+        self.name = name
+
+
 def _decode(body: bytes) -> Image.Image:
-    if not body:
-        raise ValueError("empty page")
-    image = Image.open(io.BytesIO(body), formats=FORMATS)
-    if image.width * image.height > MAX_PIXELS:
-        raise ValueError("page over the pixel limit")
-    return image.convert("RGB")
+    """Any failure here comes from the page's bytes, so it is a PageError."""
+    try:
+        if not body:
+            raise ValueError("empty page")
+        image = Image.open(io.BytesIO(body), formats=FORMATS)
+        if image.width * image.height > MAX_PIXELS:
+            raise ValueError("page over the pixel limit")
+        return image.convert("RGB")
+    except Exception as error:
+        raise PageError(type(error).__name__) from error
 
 
 class Worker:
@@ -126,6 +141,8 @@ class Worker:
                 return {"footprint_gb": gb if math.isfinite(gb) else None, "pages": self.served,
                         "held": len(self.pages)}, b""
             raise ValueError("unknown op")
+        except PageError as error:
+            return {"error": error.name, "page": True}, b""
         except Exception as error:
             return {"error": type(error).__name__}, b""
         finally:
@@ -151,7 +168,7 @@ class Worker:
         page_id = self._page_id(header)
         lang = header.get("lang")
         if lang not in LANGS:
-            raise ValueError("unsupported language")
+            raise PageError("ValueError")  # Unsupported language.
         image = _decode(body)  # Refused before any model loads.
         predict, reader, _ = self._load()
         tensor, resized = layout.preprocess(image)
@@ -236,8 +253,8 @@ def _converse(connection, worker, deadline, idle_s):
         try:
             try:
                 send_frame(connection, reply, data)
-            except FrameError:
-                send_frame(connection, {"error": "FrameError"})
+            except FrameError:  # The reply outgrew a frame: this page's, so retrying it won't help.
+                send_frame(connection, {"error": "FrameError", "page": True})
         except OSError:
             return deadline
 

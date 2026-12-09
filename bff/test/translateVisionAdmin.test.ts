@@ -5,7 +5,8 @@ import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
-import { helperHealth, healthOnGet, planVisionSave, shownUrl, visionUrlError, visionView } from '../src/routes/translateVision';
+import { healthClearsRejection, helperHealth, healthOnGet, planVisionSave, shownUrl, visionUrlError, visionView } from '../src/routes/translateVision';
+import { _resetVisionRetry, noteVisionRejected, visionBlocked, visionRejectedKnown } from '../src/lib/translate/visionRetry';
 import { openVisionRow, sealVisionKey } from '../src/lib/translate/visionSettings';
 
 // The key is sealed under a key derived from JWT_SECRET (lib/secretbox.ts), loaded when first used.
@@ -119,6 +120,27 @@ test('health: started and idle as the helper says, 401 is key rejected, anything
   answer = () => {}; // never answers
   assert.equal(await helperHealth(cfg, { timeoutMs: 100 }), 'down');
   assert.equal(await helperHealth({ url: 'http://127.0.0.1:1', key: KEY }), 'down', 'nothing listening');
+});
+
+test('a helper that answers started or idle clears a key rejection learnt for the same settings, and only then', () => {
+  const cfg = { url: 'http://127.0.0.1:8765', key: KEY };
+  const other = { url: 'http://127.0.0.1:8765', key: ENV_KEY };
+  try {
+    _resetVisionRetry();
+    assert.equal(healthClearsRejection(cfg, 'started'), false, 'nothing learnt: nothing to resume');
+    noteVisionRejected(cfg);
+    for (const h of ['down', 'rejected'] as const) assert.equal(healthClearsRejection(cfg, h), false, h);
+    assert.equal(healthClearsRejection(other, 'idle'), false, 'another key says nothing about this one');
+    assert.deepEqual(visionBlocked(cfg), { why: 'rejected' });
+    assert.equal(healthClearsRejection(cfg, 'idle'), true);
+    assert.equal(visionRejectedKnown(), false);
+    assert.equal(visionBlocked(cfg), null);
+    noteVisionRejected(cfg);
+    assert.equal(healthClearsRejection(cfg, 'started'), true);
+    assert.equal(visionRejectedKnown(), false);
+  } finally {
+    _resetVisionRetry();
+  }
 });
 
 test('the stored key is sealed: no plain key in the column, and it opens back to the key', () => {

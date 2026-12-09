@@ -51,7 +51,9 @@ The root defaults to `~/Library/Application Support/uchiyomi-vision` and must no
 the environment when set, else a new one, printed once by `install.sh` and kept only in `helper.env`. Logs go to
 `~/Library/Logs/<label>/`. The uninstaller removes only manifest paths under the root, the install's own two plists
 (`~/Library/LaunchAgents/<label>.plist` and `<menu label>.plist`) and its log folder, and stops only processes running
-an executable from the root. On Stop the front end refuses new pages and lets step-2 work already taken finish for up to
+an executable from the root. After a Stop (which disables the agents), the uninstaller runs `launchctl enable` to
+clear that `disabled` entry; launchd then keeps an `enabled` override entry for each label, which launchctl can't
+delete and which is harmless. On Stop the front end refuses new pages and lets step-2 work already taken finish for up to
 20 s (its plist sets launchd's `ExitTimeOut` to 30 s), so a page translated across a Stop keeps its patches.
 
 ## Tests

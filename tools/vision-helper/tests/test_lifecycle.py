@@ -256,8 +256,24 @@ def test_worker_crash_mid_clean_drops_page(parts):
     assert len(launcher.calls) == 2
 
 
-def test_worker_error_reply_is_refused(parts):
-    script, _, lifecycle, _, dispatcher = parts()
+def test_worker_page_error_is_refused(parts):
+    script, launcher, lifecycle, _, dispatcher = parts()
+    original = script.handle
+
+    def failing(number, header, body):
+        if header.get("op") == "read":
+            return {"error": "UnidentifiedImageError", "page": True}, b""
+        return original(number, header, body)
+    script.handle = failing
+    with pytest.raises(Refused):  # The page, not the worker: 422, never retried as if the helper were down.
+        dispatcher.read("ja", b"1")
+    assert lifecycle.state() == "started" and len(launcher.calls) == 1  # A worker that answered is still usable.
+
+
+def test_worker_runtime_error_is_unavailable_and_replaced(parts):
+    """An error that isn't the page's (model load, MPS runtime): 503 so the page waits, and the worker is ended so
+    the next page starts a fresh one, as after a crash."""
+    script, launcher, lifecycle, _, dispatcher = parts()
     original = script.handle
 
     def failing(number, header, body):
@@ -265,9 +281,12 @@ def test_worker_error_reply_is_refused(parts):
             return {"error": "RuntimeError"}, b""
         return original(number, header, body)
     script.handle = failing
-    with pytest.raises(Refused):  # The page, not the worker: 422, never retried as if the helper were down.
+    with pytest.raises(Unavailable):
         dispatcher.read("ja", b"1")
-    assert lifecycle.state() == "started"  # A worker that answered is still usable.
+    assert lifecycle.state() == "idle" and dispatcher.waiting == 0
+    script.handle = original
+    assert dispatcher.read("ja", b"2")["regions"]
+    assert len(launcher.calls) == 2
 
 
 def test_idle_exit_noticed(parts):

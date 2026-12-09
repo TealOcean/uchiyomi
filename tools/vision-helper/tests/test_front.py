@@ -254,14 +254,14 @@ def test_worker_crash(running):
 
 
 def test_worker_refusal_is_422(running):
-    """The worker ran and refused this page (an `{error}` reply): 422, so uchiyomi fails the page instead of
-    retrying it forever; the worker stays up and the next page is read (I1)."""
+    """The worker ran and refused this page (an `{error, page: true}` reply): 422, so uchiyomi fails the page
+    instead of retrying it forever; the worker stays up and the next page is read (I1)."""
     fe, script, launcher, _ = running()
     handle = script.handle
 
     def refuse_read(number, header, body):
         if header.get("op") == "read":
-            return {"error": "ValueError"}, b""
+            return {"error": "ValueError", "page": True}, b""
         return handle(number, header, body)
     script.handle = refuse_read
     assert post_page(fe)[0] == 422
@@ -269,6 +269,24 @@ def test_worker_refusal_is_422(running):
     script.handle = handle
     assert post_page(fe)[0] == 200
     assert len(launcher.calls) == 1
+
+
+def test_worker_runtime_error_is_503(running):
+    """An `{error}` reply without `page` is the helper's failure: 503, so uchiyomi keeps the page waiting; the
+    worker is replaced for the next page."""
+    fe, script, launcher, _ = running()
+    handle = script.handle
+
+    def fail_read(number, header, body):
+        if header.get("op") == "read":
+            return {"error": "RuntimeError"}, b""
+        return handle(number, header, body)
+    script.handle = fail_read
+    assert post_page(fe)[0] == 503
+    assert fe.dispatcher.waiting == 0
+    script.handle = handle
+    assert post_page(fe)[0] == 200
+    assert len(launcher.calls) == 2
 
 
 def test_failed_clean_is_404(running):

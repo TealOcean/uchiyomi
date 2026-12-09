@@ -7,8 +7,9 @@ import type { VisionConfig } from './vision';
  *
  * - Down (no connection, 5xx, 429): its pages are tried again after 5 s, 10 s, 20 s … at most 5 minutes apart; a page
  *   the helper takes resets the pace.
- * - Key rejected (401): its pages wait, without a request, until the helper's settings change. Only a fingerprint of
- *   the settings is held, never the key.
+ * - Key rejected (401): its pages wait, without a request, until the helper's settings change or the admin page's
+ *   health check finds the helper taking the same settings again. Only a fingerprint of the settings is held, never
+ *   the key.
  * Pages that don't go to the helper are never held up by either.
  */
 
@@ -65,6 +66,12 @@ export function noteVisionDown(cfg: VisionConfig): number {
   return ms;
 }
 export function noteVisionRejected(cfg: VisionConfig): void { rejectedFor = fingerprint(cfg); }
+/** The helper took these settings after all: forget a 401 learnt for them. True when there was one. */
+export function clearVisionRejected(cfg: VisionConfig): boolean {
+  if (rejectedFor !== fingerprint(cfg)) return false;
+  rejectedFor = null;
+  return true;
+}
 export function noteVisionOk(): void { downFor = null; failures = 0; downUntil = 0; }
 
 /** Waits `ms` (or until `wakeVisionWait`). */

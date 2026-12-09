@@ -27,9 +27,9 @@ const engine = (v: VisionAdmin | undefined): TranslateEngine => ({
   enabled: true, state: 'ready', size: 'small', pick: 'small', done: 0, total: 0, need: 0, free: 0, ram: 0,
   running: false, external: false, problem: null, ...(v ? { vision: v } : {}),
 });
-const render = (v: VisionAdmin | undefined) => {
+const render = (v: VisionAdmin | undefined, problem: string | null = null) => {
   const qc = new QueryClient();
-  qc.setQueryData(['admin-translate'], engine(v));
+  qc.setQueryData(['admin-translate'], { ...engine(v), problem });
   return renderToStaticMarkup(createElement(QueryClientProvider, { client: qc }, createElement(TranslateRow)));
 };
 
@@ -129,4 +129,15 @@ test('with the helper configured, the row no longer says pages never leave this 
   for (const off of [undefined, vision({ configured: false, source: null, url: null, keySet: false, health: null })]) {
     assert.match(render(off), /Runs on this server: pages never leave it\./);
   }
+});
+
+test('a helper problem shows once, on the helper\'s row, never as "Translation stopped."', () => {
+  setActiveDict({});
+  const waiting = 'waiting for the page-vision helper';
+  const html = render(vision({ health: 'down', problem: waiting }), waiting);
+  assert.doesNotMatch(html, /Translation stopped\./);
+  assert.equal(html.split(waiting).length - 1, 1, 'the problem appears once');
+  // Any other problem still stops translation and says so.
+  assert.match(render(vision(), 'not enough free memory'), /Translation stopped\./);
+  assert.match(render(undefined, 'not enough free memory'), /Translation stopped\./);
 });

@@ -8,7 +8,7 @@ LAN endpoints (every one needs `Authorization: Bearer <key>`):
 - `POST /v1/pages?lang=ja|zh|ko|en`, body the page image (JPEG, PNG or WebP, at most 16 MiB and 40,000,000
   pixels) -> 200 `{page_id, width, height, regions}`; 400 bad image or language; 401; 411 no length; 413 too
   large; 422 the worker ran and refused this page (retrying will not help); 429 more than 8 pages waiting for
-  step 1; 503 the worker failed (crash, unreachable, timeout).
+  step 1; 503 the worker failed (crash, unreachable, timeout, a model or runtime error).
 - `GET /v1/pages/{id}/patches` -> 200 `{patches: [{region_id, x, y, w, h, png}]}` (`png` base64), waiting up to
   30 s for cleanup; 404 unknown, expired, dropped or cleanup lost; 504 still not done.
 - `GET /v1/health` -> `{state: started|idle, loaded_at, pages_served, version}`; never starts the worker.

@@ -63,9 +63,11 @@ export function requestPages(bookId: string, lang: string, pages: number[]): voi
 
 /**
  * Starts the worker again for the pages still waiting, if it stopped (a key the helper turned down stops it until the
- * settings change): the admin's save of new helper settings calls this, so those pages go without the reader asking.
+ * settings change): the admin's save of new helper settings calls this, as does the admin GET once the helper takes\n * the same key again, so those pages go without the reader asking.
  */
 export function resumeQueue(): void {
+  // A turned-down key that is no longer known (its rejection cleared) is no longer the problem.
+  if (problem === REJECTED_PROBLEM && !visionRejectedKnown()) problem = null;
   if (wants.size) startLoop();
 }
 

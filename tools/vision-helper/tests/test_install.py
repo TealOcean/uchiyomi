@@ -491,12 +491,10 @@ def test_install_creates_and_lists_everything(shell):
     assert result.stdout.count(KEY) == 1 and KEY not in result.stderr
     for path in [agents / f"{LABEL}.plist", agents / f"{MENU}.plist", root / "install-manifest.txt"]:
         assert KEY not in path.read_text()
-    # Both agents loaded through the fake launchctl.
+    # Both agents loaded through the fake launchctl: a fresh label needs only bootstrap, and an `enable` would
+    # leave an override entry behind that uninstall can't delete.
     uid = os.getuid()
-    calls = shell.launchctl()
-    for label in (LABEL, MENU):
-        assert f"enable gui/{uid}/{label}" in calls
-        assert f"bootstrap gui/{uid} {agents / (label + '.plist')}" in calls
+    assert shell.launchctl() == [f"bootstrap gui/{uid} {agents / (label + '.plist')}" for label in (LABEL, MENU)]
 
 
 def test_install_generates_a_key_and_prints_it_once(shell):

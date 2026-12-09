@@ -163,9 +163,8 @@ record "$agents/$menu_label.plist"
 HOME="$home" installer plists --root "$root"
 
 uid=$(id -u)
-"$launchctl" enable "gui/$uid/$label"
+# A fresh label needs only bootstrap; `enable` would leave an override entry that launchctl can't delete.
 "$launchctl" bootstrap "gui/$uid" "$agents/$label.plist"
-"$launchctl" enable "gui/$uid/$menu_label"
 if ! "$launchctl" bootstrap "gui/$uid" "$agents/$menu_label.plist"; then
   echo "install: the menu bar app did not load now (no desktop session?); it starts at the next login." >&2
 fi

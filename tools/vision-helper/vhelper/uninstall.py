@@ -221,7 +221,9 @@ def main(argv=None, *, home=None, launchctl=launchctl_run, processes=ps_processe
 
     for label in manifest.labels:
         launchctl(["bootout", f"gui/{uid}/{label}"])  # Not loaded is fine: the checks below decide.
-        launchctl(["enable", f"gui/{uid}/{label}"])  # Clears a disabled entry left by Stop.
+        # Clears a disabled entry left by Stop. It leaves an `enabled` override entry instead, which launchctl
+        # can't delete and which is harmless.
+        launchctl(["enable", f"gui/{uid}/{label}"])
     failures = []
     left = stop_processes(processes, kill, manifest.root, exclude, sleep)
     failures += [f"process {pid} still runs from the root" for pid, _ in left]

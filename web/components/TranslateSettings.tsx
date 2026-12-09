@@ -69,7 +69,8 @@ export function TranslateRow() {
         <SwitchRow label={label}
           help={`${tr('Readers turn it on for a series in the reader’s settings, and pages are translated into their language as they read.')} ${where}`}
           on={st.enabled} onChange={(next) => call('/api/admin/translate', 'PUT', { enabled: next })} />
-        {st.problem && (
+        {/* A helper problem (waiting for it, key rejected) shows on the helper's row only: translation hasn't stopped. */}
+        {st.problem && st.problem !== st.vision?.problem && (
           <p role="alert" className="max-w-prose text-[11px] leading-relaxed text-red-300">
             {tr('Translation stopped.')} <span className="font-mono text-[10px] text-red-300/80">{st.problem}</span>
           </p>

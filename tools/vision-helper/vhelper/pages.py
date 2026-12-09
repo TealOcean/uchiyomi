@@ -39,7 +39,8 @@ class Unavailable(Exception):
 
 
 class Refused(Exception):
-    """The worker ran and refused this page with an `{error}` reply (HTTP 422): retrying the page won't help."""
+    """The worker ran and refused this page with an `{error, page: true}` reply (HTTP 422): retrying the page won't
+    help. Any other `{error}` reply is the worker's own failure (Unavailable, 503) and ends it."""
 
 
 @dataclass
@@ -270,7 +271,10 @@ class Dispatcher:
                 reply, data = self.lifecycle.call({"op": "read", "page_id": page_id, "lang": job.lang}, job.body,
                                                   start=True, retry_idle_exit=True)
                 if "error" in reply:
-                    raise Refused("worker refused the page")
+                    if reply.get("page") is True:
+                        raise Refused("worker refused the page")
+                    self.lifecycle.stop()  # A broken worker: the next page starts a fresh one, as after a crash.
+                    raise Unavailable("worker failed")
                 regions = json.loads(data)
                 if not isinstance(regions, list):
                     raise Unavailable("worker reply malformed")

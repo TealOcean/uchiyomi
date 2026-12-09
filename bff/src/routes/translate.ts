@@ -9,7 +9,7 @@ import { RENDER_VERSION } from '../lib/translate/render';
 import { clearQueue, engineKey, pagesWanted, queueProblem, requestPages, resumeQueue, translateOn } from '../lib/translate/queue';
 import { wakeVisionWait } from '../lib/translate/visionRetry';
 import { openVisionRow, sealVisionKey, storedVisionRow, visionSettings } from '../lib/translate/visionSettings';
-import { healthOnGet, helperHealth, planVisionSave, visionView } from './translateVision';
+import { healthClearsRejection, healthOnGet, helperHealth, planVisionSave, visionView } from './translateVision';
 
 /**
  * Translated pages (v0.85.0, opt-in): a member's reader asks for a chapter's pages in their language and reads which
@@ -51,6 +51,8 @@ async function adminStatus(opts: { health?: boolean } = {}) {
   const engine = await engineStatus();
   const cfg = await visionSettings();
   const health = cfg && opts.health && healthOnGet(engine.state) ? await helperHealth(cfg) : null;
+  // The helper takes the key it turned down before: the pages it held up go now.
+  if (cfg && health && healthClearsRejection(cfg, health)) resumeQueue();
   return { enabled: await translateOn(), ...engine, problem: queueProblem(), vision: visionView(cfg, health, queueProblem()) };
 }
 
