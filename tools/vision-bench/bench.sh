@@ -29,10 +29,6 @@ export HF_HUB_CACHE="$HF_HOME/hub"
 export HF_HUB_OFFLINE=1
 export TORCH_HOME="$VISION_BENCH_ROOT/torch"
 export TMPDIR="$VISION_BENCH_ROOT/tmp"
-export RAY_TMPDIR="/tmp/vbench-ray-$(python3 -B -c 'import os; print(os.getuid())')"
-export RAY_USAGE_STATS_ENABLED=0
-export RAY_AUTH_MODE=disabled
-export RAY_USAGE_STATS_CONFIG_PATH="$RAY_TMPDIR/usage-config.json"
 export XDG_CACHE_HOME="$VISION_BENCH_ROOT/cache"
 export PYTHONDONTWRITEBYTECODE=1
 # Refuse automatic interpreter installation outside the kit root.

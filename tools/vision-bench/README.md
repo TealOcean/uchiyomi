@@ -24,16 +24,17 @@ never unpickle downloaded weights. No model repository code runs during fetch.
 `bench.sh` sets `UV_PROJECT_ENVIRONMENT` to `$VISION_BENCH_ROOT/venv` and
 `UV_CACHE_DIR` to `$VISION_BENCH_ROOT/uv-cache`. Hugging Face, Torch, XDG caches,
 temporary files and Python installations are contained in the root.
-Ray session files live in `/tmp/vbench-ray-<uid>`, outside the kit root, because of
-the macOS socket-path limit; `cleanup.py` removes this private marked folder.
-It restores the prior existence of `$HOME/.ray` on exit, including a failing run.
-`$VISION_BENCH_ROOT/.ray-created` records ownership for interrupted-run cleanup.
-Ray runners pass `_temp_dir=$RAY_TMPDIR` and record their TCP ports, one integer
-per line; cleanup reads both `$VISION_BENCH_ROOT/ports.txt` and `$RAY_TMPDIR/ports.txt`.
-The chain runs with Ray's dashboard and usage stats off and no Serve HTTP proxy; ports go in `$RAY_TMPDIR/ports.txt`.
-The kit explicitly disables Ray token authentication to avoid a home token file.
-The controller can run `bench.sh ray_probe` for listener, descendant and home-entry
-checks through startup and shutdown, with no app or models loaded.
+The chain runs one helper process over a Unix socket at
+`$VISION_BENCH_ROOT/run/helper.sock`, with no network listener. Its `run/` folder
+must belong to the current user with mode 0700; the socket is mode 0600 and
+accepts only peers with the same uid. Paths over 103 bytes are refused. The
+helper loads layout, the local reader and LaMa lazily on the first page, then
+exits and removes its socket after `idle_s` without requests. A new helper is
+started for the next cold page. Chain readers are local (`paddle`, `mocr-ar`,
+`baberu`, `hayai`); use the standalone reader benchmark for remote Qwen.
+Load samples record each stage's load time and this process's physical footprint.
+Legacy marked temporary folders and home-folder ownership markers are still
+recognized by cleanup. The wrapper retains its interrupted-run restoration trap.
 
 Remote reader runs require `BENCH_LLM_URL`, `BENCH_LLM_KEY` and
 `BENCH_LLM_MODEL`; there is no default endpoint. Inputs, crops, labels, sheets and
@@ -106,7 +107,7 @@ Tests isolate both root and HOME in pytest's temporary directories and exercise 
 basename-only decoy process. Process tests require permission to run `ps` and signal
 their own children; no model downloads or model runtime imports are needed.
 
-The `models` optional extra holds the pinned ONNX, Torch and Ray runtimes plus
+The `models` optional extra holds the pinned ONNX and Torch runtimes plus
 transformers for later controller-run benchmarks. Do not install it for unit tests.
 The lockfile contains package SHA-256 hashes for reproducibility.
 The kit sets uv's `no-build = true`: installation requires compatible wheels and

@@ -6,7 +6,7 @@ dependencies = ["pillow", "huggingface_hub", "numpy"]
 
 [project.optional-dependencies]
 coreml = ["coremltools==9.1.dev1"]
-models = ["onnxruntime==1.32.0", "torch==2.15.0", "transformers", "ray[serve]==2.61.0", "rfdetr==1.13.1", "opencv-python-headless==5.1.0.95"]
+models = ["onnxruntime==1.32.0", "torch==2.15.0", "transformers", "rfdetr==1.13.1", "opencv-python-headless==5.1.0.95"]
 
 [dependency-groups]
 dev = ["pytest"]

@@ -294,6 +294,21 @@ mean CER, errors; ms per crop batched and single; load time; peak memory.
 
 ### Task 6: The chain through Ray Serve, idle and with oMLX busy
 
+> **Owner's ruling (2026-12-09): Ray is dropped.** Three Serve replicas, each with its own Torch/MPS runtime, came to
+> about 13–15 GB and tripped the 12 GB cap on the first page; one process is how D's helper would run anyway. With
+> one process Ray only adds about 1.5 GB, 27 loopback ports and the `~/.ray` token path. The chain now runs one
+> helper process that loads layout, reader and LaMa on its first request and exits after `idle_s` without requests,
+> reached over a Unix socket in a 0700 folder under the kit root (no TCP port). The interfaces below are superseded
+> by `brief-12.md`; the measurements (cold, warm, idle, translating) are unchanged.
+> **Requirement for D's helper:** served over HTTPS on the LAN, every request authenticated with a bearer API key
+> (constant-time compare); key, host, port and certificate come from the container's environment or the UI, never
+> the repo. The results doc records this and the single-process finding.
+> **How (owner, 2026-12-09):** HTTPS comes from the owner's existing reverse proxy, with a LAN-only site in front of
+> the helper. The proxy runs on another host, so D's helper listens on a TCP port on the GPU host, bound to its LAN
+> address only (or loopback if the proxy can reach it there), never all addresses; address and port come from its
+> environment. The API key check is required on every request, not a second guard. The helper needs MPS, so it runs
+> natively on the GPU host like oMLX (not a container); how it is kept running (launchd or similar) is D's design.
+
 **Files:**
 - Create: `tools/vision-bench/vbench/serve_app.py`, `vbench/chain.py`
 - Test: `tools/vision-bench/tests/test_chain.py`

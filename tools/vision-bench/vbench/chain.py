@@ -1,4 +1,4 @@
-"""Measure cold/warm/idle Serve chains, optionally during serial translation load."""
+"""Measure cold/warm/idle helper chains, optionally during serial translation load."""
 import argparse
 import base64
 from io import BytesIO
@@ -7,34 +7,102 @@ import math
 import os
 from pathlib import Path
 import threading
+import socket
+import subprocess
+import sys
 import time
 from urllib.request import Request, urlopen
 
 from PIL import Image
 
-from . import readers, sets
+from . import sets
 from .cleanup import processes as list_processes
 from .fetch import bench_root
 from .footprint import footprint as physical_footprint
 from .ray_temp import ray_temp_dir
-from .serve_app import ROUTES, build, start_ray, update_ports
+from .helper import ROUTES, LOCAL_READERS, socket_path, ensure_run
 
-APP_NAME = 'vision-bench'
 TRANSLATION_PROMPT = ('Translate the numbered Japanese lines into English. '
                       'Use the page image for context and preserve the line numbers.')
 
 
-def wait_cold(app_name, timeout_s, list_processes=list_processes, poll_s=1):
-    """Require every replica (including ingress) to disappear before cold timing."""
-    if timeout_s < 0 or poll_s <= 0:
-        raise ValueError('invalid cold wait timeout or poll interval')
-    deadline = time.monotonic() + timeout_s
-    marker = f'ServeReplica:{app_name}:'
-    while any(marker in command for _, _, command in list_processes().values()):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError('Serve replicas did not scale to zero')
-        time.sleep(min(poll_s, remaining))
+class HelperClient:
+    """Reuse a listening helper; retain every child we start until it is reaped."""
+    def __init__(self, reader, idle_s, route):
+        self.reader, self.idle_s, self.route = reader, idle_s, route
+        self.socket = socket_path()
+        self.process = None
+
+    def _connect(self):
+        length = len(os.fsencode(self.socket))
+        if length > 103:
+            raise ValueError(f'helper socket path is {length} bytes; maximum is 103')
+        ensure_run(self.socket.parent)
+        connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            connection.settimeout(120)
+            connection.connect(str(self.socket))
+        except BaseException:
+            connection.close()
+            raise
+        return connection
+
+    def request(self, page):
+        cold = False
+        deadline = time.monotonic() + 120
+        while True:
+            try:
+                connection = self._connect()
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                if self.process is None or self.process.poll() is not None:
+                    if cold:
+                        raise RuntimeError(f'helper exited before its socket was ready (exit {self.process.poll()})') from None
+                    self.process = subprocess.Popen([
+                        sys.executable, '-m', 'vbench.helper', '--socket', str(self.socket),
+                        '--reader', self.reader, '--route', self.route, '--idle-s', str(self.idle_s)])
+                    cold = True
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError('helper socket was not ready within 120 seconds') from None
+                time.sleep(min(.1, remaining))
+        with connection:
+            connection.sendall(json.dumps({'page': str(Path(page).resolve())}).encode() + b'\n')
+            with connection.makefile('rb') as stream:
+                line = stream.readline()
+            result = json.loads(line)
+            if not line.endswith(b'\n') or not isinstance(result, dict):
+                raise RuntimeError('invalid helper response')
+        return result, cold
+
+    def wait_cold(self, timeout_s, list_processes=list_processes, poll_s=1):
+        if not math.isfinite(timeout_s) or timeout_s < 0 or poll_s <= 0:
+            raise ValueError('invalid cold wait timeout or poll interval')
+        deadline = time.monotonic() + timeout_s
+        while True:
+            exited = self.process is None or self.process.poll() is not None
+            present = any('vbench.helper' in command for _, _, command in list_processes().values())
+            if exited and not present and not os.path.lexists(self.socket):
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('helper did not exit and remove its socket before cold measurement')
+            time.sleep(min(poll_s, remaining))
+
+    def stop(self):
+        if self.process is not None and self.process.poll() is None:
+            try:
+                self.process.terminate()
+            except ProcessLookupError:
+                pass
+            try:
+                self.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                try:
+                    self.process.kill()
+                except ProcessLookupError:
+                    pass
+                self.process.wait(timeout=10)
 
 
 def sample_footprint(sample, list_processes=list_processes):
@@ -54,7 +122,7 @@ def sample_footprint(sample, list_processes=list_processes):
     descendants.discard(driver)
     matched = {pid for pid, (_, _, command) in rows.items()
                if str(root) in command or str(temporary) in command}
-    # Ray replaces replica command lines with titles that omit both paths.
+    # Include descendants even when their command lines omit the kit root.
     pids = sorted(descendants | matched)
     # Physical footprint includes MPS/Metal allocations that RSS leaves out.
     total = sum(physical_footprint(pid) for pid in pids)
@@ -170,69 +238,57 @@ def translation_truths(pages):
 
 
 def run(pages, out, reader, idle_s, load, route, cold_repeats=3):
-    if load not in ('idle', 'translating') or route not in ROUTES or reader not in readers.NAMES:
+    if load not in ('idle', 'translating') or route not in ROUTES or reader not in LOCAL_READERS:
         raise ValueError('invalid chain load, route or reader')
-    if idle_s < 0 or cold_repeats < 0:
+    if not math.isfinite(idle_s) or idle_s < 0 or cold_repeats < 0:
         raise ValueError('idle time and cold repeats must be nonnegative')
     pages = [Path(page).resolve() for page in pages]
     if not pages or len({p.name for p in pages}) != len(pages):
         raise ValueError('provide pages with unique basenames')
     out = sets.private_output(out)
-    root = bench_root()
     out.mkdir(parents=True, exist_ok=True)
     client = (TranslationLoad(pages, translation_truths(pages), out / f'chain-{route}-translating-llm.jsonl')
               if load == 'translating' else None)
-    ray = serve = None
+    helper = HelperClient(reader, idle_s, route)
     try:
-        ray, serve = start_ray(root)
-        app = build(reader, idle_s, route)
-        handle = serve.run(app, name=APP_NAME, route_prefix=None)
         with (out / f'chain-{route}-{load}.jsonl').open('w') as stream:
             def write(row):
                 stream.write(json.dumps(row, allow_nan=False) + '\n')
                 stream.flush()
 
-            def page_row(page, cold):
+            def page_row(page):
                 start = time.perf_counter()
-                result = handle.remote(str(page)).result()
+                result, cold = helper.request(page)
                 total_s = time.perf_counter() - start
+                loads = result.pop('loads', [])
                 write(dict(page=page.name, cold=cold, total_s=total_s, **result))
-                update_ports(ray, root)
+                for row in loads:
+                    write(dict(sample='load:' + row['stage'], load_s=row['load_s'], gb=row['footprint_gb']))
 
-            write(sample_footprint('ray_up'))
+            write(sample_footprint('start'))
             if client:
                 client.start()
-            for i, page in enumerate(pages):
-                page_row(page, i == 0)
+            for page in pages:
+                page_row(page)
             write(sample_footprint('loaded'))
             time.sleep(idle_s + 10)
             write(sample_footprint('idle'))
             for _ in range(cold_repeats):
-                wait_cold(APP_NAME, idle_s + 60)
-                page_row(pages[0], True)
+                helper.wait_cold(idle_s + 60)
+                page_row(pages[0])
     finally:
         try:
+            helper.stop()
+        finally:
             if client:
                 client.stop()
-        finally:
-            # Receiving start_ray's result proves this call owns the instance.
-            if ray is not None and ray.is_initialized():
-                try:
-                    update_ports(ray, root)
-                finally:
-                    try:
-                        if ray.is_initialized():
-                            serve.shutdown()
-                    finally:
-                        if ray.is_initialized():
-                            ray.shutdown()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out', type=Path)
     parser.add_argument('--route', choices=ROUTES, required=True)
-    parser.add_argument('--reader', choices=readers.NAMES, required=True)
+    parser.add_argument('--reader', choices=LOCAL_READERS, required=True)
     parser.add_argument('--idle-s', type=int, default=60)
     parser.add_argument('--load', choices=('idle', 'translating'), default='idle')
     parser.add_argument('--cold-repeats', type=int, default=3)

@@ -8,19 +8,13 @@ import pytest
 
 
 def test_default_location_and_injected_base(tmp_path, monkeypatch):
-    from vbench import ray_temp, serve_app
+    from vbench import ray_temp
     monkeypatch.delenv('RAY_TMPDIR', raising=False)
     assert ray_temp.ray_temp_dir() == Path(f'/tmp/vbench-ray-{os.getuid()}')
     temporary = ray_temp.ray_temp_dir(tmp_path)
     assert temporary == tmp_path / f'vbench-ray-{os.getuid()}'
-    assert serve_app.ray_settings(tmp_path)['env']['RAY_TMPDIR'] == str(ray_temp.ray_temp_dir())
     monkeypatch.setenv('RAY_TMPDIR', str(temporary))
-    config = serve_app.ray_settings(tmp_path)
-    # Every Ray directory setting sits in the 0700 parent's ray/ child.
-    for key in ('_temp_dir', '_plasma_directory', 'object_spilling_directory'):
-        assert config['init'][key] == str(temporary / 'ray')
-    assert {k for k, v in config['init'].items() if isinstance(v, str) and v.startswith('/')} == {
-        '_temp_dir', '_plasma_directory', 'object_spilling_directory'}
+    assert ray_temp.ray_temp_dir() == temporary
     assert not temporary.exists()  # Settings are pure.
 
 
@@ -84,32 +78,28 @@ KINDS = ['symlink', 'owner', 'mode', 'file', 'missing-marker', 'marker-directory
 
 @pytest.mark.parametrize('kind', KINDS)
 def test_refuse_unowned_folder_without_writes(tmp_path, monkeypatch, kind):
-    from vbench import ray_temp, serve_app
+    from vbench import ray_temp
     temporary = unowned_folder(tmp_path, kind, monkeypatch)
     before = {p: p.lstat() for p in tmp_path.rglob('*')}
     with pytest.raises(ValueError, match='Ray temp'):
         ray_temp.ensure_ray_temp(temporary)
-    # A ports inventory cannot create or write into an unowned folder either.
     with pytest.raises(ValueError, match='Ray temp'):
-        serve_app.record_ports(temporary, {'worker_ports': [12345]})
+        ray_temp.check_ray_temp(temporary)
     assert {p: p.lstat() for p in tmp_path.rglob('*')} == before
 
 
 @pytest.mark.parametrize('kind', KINDS)
-def test_start_refuses_unowned_folder_before_ray_import(tmp_path, monkeypatch, kind):
+def test_retained_guard_refuses_unowned_folder_without_runtime_import(tmp_path, monkeypatch, kind):
     import builtins
-    from vbench import serve_app
+    from vbench import ray_temp
     temporary = unowned_folder(tmp_path, kind, monkeypatch)
-    monkeypatch.setattr(serve_app, 'ray_settings', lambda root: dict(
-        env={'RAY_TMPDIR': str(temporary)}, socket_bytes=90))
-    monkeypatch.setenv('RAY_AUTH_MODE', 'disabled')
     original = builtins.__import__
     def guarded(name, *args, **kwargs):
-        assert name != 'ray', 'Ray imported before folder ownership guard'
+        assert name != 'ray', 'retained guard must not import Ray'
         return original(name, *args, **kwargs)
     monkeypatch.setattr(builtins, '__import__', guarded)
     with pytest.raises(ValueError, match='Ray temp'):
-        serve_app.start_ray(tmp_path)
+        ray_temp.check_ray_temp(temporary)
 
 
 @pytest.mark.parametrize('yes', [False, True])

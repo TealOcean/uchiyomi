@@ -82,7 +82,7 @@ def test_wrapper_contains_artifacts_and_restores_ray(tmp_path, ray_existed):
     uv = fake_bin / "uv"
     uv.write_text("#!/usr/bin/env python3\nimport os, json, pathlib, sys\n"
                   "root = pathlib.Path(os.environ['VISION_BENCH_ROOT'])\n"
-                  "keys = ['UV_PROJECT_ENVIRONMENT', 'UV_CACHE_DIR', 'HF_HOME', 'TMPDIR', 'TORCH_HOME', 'RAY_TMPDIR']\n"
+                  "keys = ['UV_PROJECT_ENVIRONMENT', 'UV_CACHE_DIR', 'HF_HOME', 'TMPDIR', 'TORCH_HOME']\n"
                   "(root / 'observed.json').write_text(json.dumps({k: os.environ[k] for k in keys}))\n"
                   "ray = pathlib.Path.home() / '.ray'\nray.mkdir(exist_ok=True)\n"
                   "(ray / 'created').touch()\nsys.exit(7)\n")
@@ -97,7 +97,6 @@ def test_wrapper_contains_artifacts_and_restores_ray(tmp_path, ray_existed):
     for key, suffix in {"UV_PROJECT_ENVIRONMENT": "venv", "UV_CACHE_DIR": "uv-cache", "HF_HOME": "hf",
                         "TMPDIR": "tmp", "TORCH_HOME": "torch"}.items():
         assert observed[key] == str(root / suffix)
-    assert observed["RAY_TMPDIR"] == f"/tmp/vbench-ray-{os.getuid()}"
     assert not (root / "ray").exists()
     assert (home / ".ray").exists() is ray_existed
     if ray_existed:
@@ -116,17 +115,13 @@ def test_wrapper_keeps_models_offline_and_explicit_fetch_online(wrapper, module,
     assert (root / "offline").read_text() == offline
 
 
-def test_wrapper_pins_ray_home_write_guards(wrapper):
+def test_wrapper_exports_no_ray_runtime_settings(wrapper):
     _, root, env = wrapper
     uv = Path(env['PATH'].split(os.pathsep)[0]) / 'uv'
     uv.write_text('#!/usr/bin/env python3\nimport json, os, pathlib\n'
                   'root = pathlib.Path(os.environ["VISION_BENCH_ROOT"])\n'
-                  '(root / "ray-env.json").write_text(json.dumps({k: os.environ.get(k) for k in '
-                  '["RAY_AUTH_MODE", "RAY_USAGE_STATS_ENABLED", "RAY_USAGE_STATS_CONFIG_PATH", "RAY_TMPDIR"]}))\n')
-    result = subprocess.run(['bash', str(SCRIPT), 'ray_probe'], env=env,
+                  '(root / "runtime-env.json").write_text(json.dumps({k: v for k,v in os.environ.items() if k.startswith("RAY_")}))\n')
+    result = subprocess.run(['bash', str(SCRIPT), 'helper', '--help'], env=env,
                             capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
-    values = json.loads((root / 'ray-env.json').read_text())
-    assert values['RAY_AUTH_MODE'] == 'disabled'
-    assert values['RAY_USAGE_STATS_ENABLED'] == '0'
-    assert values['RAY_USAGE_STATS_CONFIG_PATH'] == str(Path(values['RAY_TMPDIR']) / 'usage-config.json')
+    assert json.loads((root / 'runtime-env.json').read_text()) == {}
