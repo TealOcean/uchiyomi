@@ -196,6 +196,16 @@ class PageProcessor:
         layout_stage, reader_stage, clean_stage = self.stages
         row, layout_s = layout_stage(page)
         result = dict(layout_s=layout_s, **reader_stage(page, row), **clean_stage(page, row), loads=self.loads)
+        gb = physical_footprint(os.getpid()) / 2**30
+        peak_gb = physical_footprint(os.getpid(), peak=True) / 2**30
+        result.update(footprint_gb=gb if math.isfinite(gb) else None,
+                      peak_footprint_gb=peak_gb if math.isfinite(peak_gb) else None,
+                      mps_allocated_gb=None, mps_driver_gb=None)
+        # Observe an existing runtime only; memory reporting must never import Torch.
+        torch = sys.modules.get('torch')
+        if torch is not None and torch.backends.mps.is_available():
+            result['mps_allocated_gb'] = torch.mps.current_allocated_memory() / 2**30
+            result['mps_driver_gb'] = torch.mps.driver_allocated_memory() / 2**30
         self.loads = []
         return result
 

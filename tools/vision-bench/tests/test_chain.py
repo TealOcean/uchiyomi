@@ -223,13 +223,16 @@ def test_run_order_cold_repeats_and_finally(tmp_path, monkeypatch):
     monkeypatch.setenv('VISION_BENCH_ROOT', str(tmp_path))
     monkeypatch.setattr(sets, 'REPO_ROOT', tmp_path / 'checkout')
     events = []
+    memory_rows = [dict(footprint_gb=3., peak_footprint_gb=7., mps_allocated_gb=1.25, mps_driver_gb=2.5),
+                   dict(footprint_gb=None, peak_footprint_gb=None, mps_allocated_gb=None, mps_driver_gb=None)]
     class Helper:
         def __init__(self, *args): self.n = 0
         def request(self, page):
             events.append(('page', page.name))
             self.n += 1
             loads = [dict(stage='layout', load_s=.5, footprint_gb=1.)] if self.n == 1 else []
-            return dict(layout_s=1., read_s=2., clean_s=3., n_text=0, n_captions=0, tiers={}, loads=loads), self.n != 2
+            return dict(layout_s=1., read_s=2., clean_s=3., n_text=0, n_captions=0, tiers={}, loads=loads,
+                        **memory_rows[(self.n - 1) % 2]), self.n != 2
         def wait_cold(self, timeout):
             assert timeout == 120
             events.append('cold')
@@ -240,6 +243,8 @@ def test_run_order_cold_repeats_and_finally(tmp_path, monkeypatch):
     chain.run([Path('p1.png'), Path('p2.png')], tmp_path / 'out', 'mocr-ar', 60, 'idle', 'torch-mps-compiled', 2)
     rows = [json.loads(line) for line in (tmp_path / 'out/chain-torch-mps-compiled-idle.jsonl').read_text().splitlines()]
     assert [r['cold'] for r in rows if 'page' in r] == [True, False, True, True]
+    for i, row in enumerate(r for r in rows if 'page' in r):
+        assert {key: row[key] for key in memory_rows[0]} == memory_rows[i % 2]
     assert [r for r in rows if r.get('sample', '').startswith('load:')] == [dict(sample='load:layout', load_s=.5, gb=1.)]
     assert all('loads' not in r for r in rows)
     assert events == ['start', ('page', 'p1.png'), ('page', 'p2.png'), 'loaded', ('sleep', 70), 'idle',

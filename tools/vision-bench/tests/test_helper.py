@@ -1,5 +1,6 @@
 """Helper guards and lifecycle, with fake sockets and models only."""
 from io import BytesIO
+import builtins
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import signal
 import socket
 import stat
 import struct
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -233,7 +235,11 @@ def test_macos_peer_credential_lookup(helper, monkeypatch):
 
 def test_lazy_order_load_measurements_only_first_response(helper, tmp_path, monkeypatch):
     events = []
-    monkeypatch.setattr(helper, 'physical_footprint', lambda pid: events.append(('footprint', pid)) or 2**30)
+    def footprint(pid, *, peak=False):
+        events.append(('peak' if peak else 'footprint', pid))
+        return 2**30
+    monkeypatch.setattr(helper, 'physical_footprint', footprint)
+    monkeypatch.delitem(sys.modules, 'torch', raising=False)
     def stage(label, result):
         def load(*args):
             events.append(label)
@@ -246,11 +252,97 @@ def test_lazy_order_load_measurements_only_first_response(helper, tmp_path, monk
     assert events == []
     first = processor('/synthetic/page.png')
     assert events == ['layout', ('footprint', os.getpid()), 'reader', ('footprint', os.getpid()),
-                      'lama', ('footprint', os.getpid())]
+                      'lama', ('footprint', os.getpid()), ('footprint', os.getpid()), ('peak', os.getpid())]
     assert [r['stage'] for r in first['loads']] == ['layout', 'reader', 'lama']
     assert all(r['footprint_gb'] == 1 and r['load_s'] >= 0 for r in first['loads'])
     second = processor('/synthetic/page.png')
-    assert second == dict(layout_s=.1, read_s=.2, clean_s=.3, n_text=0, n_captions=0, tiers={}, loads=[])
+    assert second == dict(layout_s=.1, read_s=.2, clean_s=.3, n_text=0, n_captions=0, tiers={}, loads=[],
+                          footprint_gb=1., peak_footprint_gb=1., mps_allocated_gb=None, mps_driver_gb=None)
+
+
+@pytest.fixture
+def page_processor(helper, monkeypatch):
+    events = []
+    processor = helper.PageProcessor('hayai', 'torch-mps-compiled')
+    # Preloaded fake stages isolate post-page samples from after-load samples.
+    def layout(page):
+        events.append('layout')
+        return {'regions': []}, .1
+    def read(page, row):
+        events.append('read')
+        return dict(read_s=.2, n_text=0)
+    def clean(page, row):
+        events.append('clean')
+        return dict(clean_s=.3, n_captions=0, tiers={})
+    processor.stages = layout, read, clean
+    def footprint(pid, *, peak=False):
+        assert pid == os.getpid()
+        assert events[-1] == ('footprint' if peak else 'clean')
+        events.append('peak' if peak else 'footprint')
+        return (7 if peak else 3) * 2**30
+    monkeypatch.setattr(helper, 'physical_footprint', footprint)
+    return processor, events
+
+
+def test_page_memory_without_torch_never_imports_it(page_processor, monkeypatch, no_process_starts):
+    processor, events = page_processor
+    monkeypatch.delitem(sys.modules, 'torch', raising=False)
+    original_import = builtins.__import__
+    def guarded(name, *args, **kwargs):
+        assert name.split('.')[0] != 'torch'
+        return original_import(name, *args, **kwargs)
+    monkeypatch.setattr(builtins, '__import__', guarded)
+    for _ in range(2):
+        row = processor('/synthetic/page.png')
+        assert row['footprint_gb'] == 3
+        assert row['peak_footprint_gb'] == 7
+        assert row['mps_allocated_gb'] is None
+        assert row['mps_driver_gb'] is None
+        assert 'torch' not in sys.modules
+        json.dumps(row, allow_nan=False)
+    assert events == ['layout', 'read', 'clean', 'footprint', 'peak'] * 2
+
+
+@pytest.mark.parametrize('available', [False, True])
+def test_page_memory_uses_loaded_torch_mps_only_when_available(page_processor, monkeypatch, available):
+    processor, events = page_processor
+    def allocated():
+        assert events[-1] == 'peak'
+        assert available
+        return 1.25 * 2**30
+    def driver():
+        assert available
+        return 2.5 * 2**30
+    torch = SimpleNamespace(backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: available)),
+                            mps=SimpleNamespace(current_allocated_memory=allocated, driver_allocated_memory=driver))
+    monkeypatch.setitem(sys.modules, 'torch', torch)
+    for _ in range(2):
+        row = processor('/synthetic/page.png')
+        assert row['footprint_gb'] == 3 and row['peak_footprint_gb'] == 7
+        assert row['mps_allocated_gb'] == (1.25 if available else None)
+        assert row['mps_driver_gb'] == (2.5 if available else None)
+
+
+@pytest.mark.parametrize('peak', [False, True])
+@pytest.mark.parametrize('value', [float('inf'), float('-inf'), float('nan')])
+def test_nonfinite_page_footprint_still_serves_success(helper, page_processor, transport, monkeypatch,
+                                                    no_process_starts, peak, value):
+    processor, _ = page_processor
+    monkeypatch.delitem(sys.modules, 'torch', raising=False)
+    def footprint(pid, **kwargs):
+        assert pid == os.getpid()
+        return value if kwargs.get('peak', False) == peak else 2**30
+    monkeypatch.setattr(helper, 'physical_footprint', footprint)
+    connection = Connection()
+    transport.accepts.append((1, connection))
+    monkeypatch.setattr(helper, 'peer_uid', lambda connection: os.getuid())
+    helper.serve(transport.path, processor, 5)
+    row = json.loads(connection.output)
+    assert 'error' not in row and row['n_text'] == 0
+    assert row['peak_footprint_gb' if peak else 'footprint_gb'] is None
+    assert row['footprint_gb' if peak else 'peak_footprint_gb'] == 1
+    assert row['mps_allocated_gb'] is None and row['mps_driver_gb'] is None
+    json.dumps(row, allow_nan=False)
 
 
 def test_helper_rejects_remote_reader_without_reading_llm_environment(helper, monkeypatch):
