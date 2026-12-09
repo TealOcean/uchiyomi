@@ -1,6 +1,7 @@
 """Verified layout inference. Model runtimes are imported only inside runners."""
 
 import argparse
+from importlib import metadata
 import json
 from math import isqrt
 from pathlib import Path
@@ -15,6 +16,7 @@ from . import fetch, rle, sets
 CLASSES = ("text", "onomatopoeia", "bubble", "panel")
 THRESHOLDS = (.25, .3, .5, .4)
 SIDE = 1920
+BACKENDS = ("onnx-coreml", "onnx-cpu", "torch-mps", "torch-mps-compiled", "torch-mps-compiled-fp16")
 
 
 def preprocess(image: Image.Image) -> tuple[np.ndarray, tuple[int, int]]:
@@ -79,7 +81,9 @@ def _onnx_runner(path: Path, coreml: bool):
     return lambda tensor: session.run(["dets", "labels", "masks"], {input_name: tensor})
 
 
-def _torch_runner(path: Path):
+def _torch_runner(path: Path, *, compiled: bool = False, fp16: bool = False):
+    if metadata.version("rfdetr") != "1.13.1":
+        raise RuntimeError("layout inference requires rfdetr==1.13.1")
     import torch
     from rfdetr import RFDETRSeg2XLarge
     from safetensors.torch import load_file
@@ -99,35 +103,64 @@ def _torch_runner(path: Path):
     grid = isqrt(max(0, tokens))
     if grid < 1 or grid * grid != tokens:
         raise NotImplementedError("checkpoint positional embedding is not a square grid")
-    # RF-DETR 1.7.0: pretrain_weights=None avoids .pth download/loading.
+    # Training version 1.7.0 is distinct from the pinned runtime version 1.13.1.
+    # pretrain_weights=None avoids .pth download/loading.
     # This variant's windowed backbone uses local config and patch_size=12,
     # which disables DINOv2 pretrained-weight downloads in its constructor.
     detector = RFDETRSeg2XLarge(pretrain_weights=None, device="mps", num_classes=4,
                                 resolution=SIDE, positional_encoding_size=grid, num_select=160)
     network = detector.model.model
+    # 1.13.1 adds this deterministic schema buffer to every LWDETR. The 1.7.0
+    # segmentation checkpoint predates it; there are no keypoints in this config.
+    # No learned key is renamed, dropped or filled; all still load strictly.
+    if "_kp_active_mask" not in state:
+        state = {**state, "_kp_active_mask": torch.zeros((0, 0), dtype=torch.bool)}
     network.load_state_dict(state, strict=True)
     network = network.to("mps").eval()
     torch.mps.synchronize()
+    forward = network
+    if compiled:
+        compile_start = time.perf_counter()
+        dtype = torch.float16 if fp16 else torch.float32
+        predictor = detector.inference(compile=True, batch_size=1, dtype=dtype, compile_backend="inductor")
+        # Pinned 1.13.1 internal adapter: context.run returns raw dict outputs;
+        # public predict() would preprocess and decode them a second time.
+        forward = predictor._prediction_context().run
 
     def predict(tensor):
         with torch.inference_mode():
-            output = network(torch.from_numpy(tensor).to("mps"))
+            inputs = (torch.from_numpy(tensor).to("mps", dtype=dtype) if compiled
+                      else torch.from_numpy(tensor).to("mps"))
+            output = forward(inputs)
             torch.mps.synchronize()
-            return tuple(output[key].detach().cpu().numpy() for key in ("pred_boxes", "pred_logits", "pred_masks"))
+            return tuple(output[key].detach().cpu().numpy().astype(np.float32, copy=False)
+                         for key in ("pred_boxes", "pred_logits", "pred_masks"))
+    predict.compile_s = 0.
+    if compiled:
+        # Exercise the exact input/adapter path under inference_mode, completing
+        # lazy compilation and MPS work before any page's infer_s starts.
+        predict(np.zeros((1, 3, SIDE, SIDE), dtype=np.float32))
+        predict.compile_s = time.perf_counter() - compile_start
     return predict
 
 
-def run(model: Literal["onnx-coreml", "onnx-cpu", "torch-mps"], pages: list[Path], out: Path):
-    if model not in {"onnx-coreml", "onnx-cpu", "torch-mps"}:
+def run(model: Literal["onnx-coreml", "onnx-cpu", "torch-mps", "torch-mps-compiled", "torch-mps-compiled-fp16"],
+        pages: list[Path], out: Path):
+    if model not in BACKENDS:
         raise ValueError("unknown layout backend")
     out = sets.private_output(out)
     pages = [Path(p) for p in pages]
     if len({p.name for p in pages}) != len(pages):
         raise ValueError("page basenames must be unique")
     start = time.perf_counter()
-    path = fetch.model_dir("layout-torch" if model == "torch-mps" else "layout-onnx")
-    runner = _torch_runner(path) if model == "torch-mps" else _onnx_runner(path, model == "onnx-coreml")
+    is_torch = model.startswith("torch-mps")
+    path = fetch.model_dir("layout-torch" if is_torch else "layout-onnx")
+    if model in {"torch-mps-compiled", "torch-mps-compiled-fp16"}:
+        runner = _torch_runner(path, compiled=True, fp16=model.endswith("-fp16"))
+    else:
+        runner = _torch_runner(path) if is_torch else _onnx_runner(path, model == "onnx-coreml")
     load_s = time.perf_counter() - start
+    compile_s = getattr(runner, "compile_s", 0.)
     out.mkdir(parents=True, exist_ok=True)
     target = out / f"layout-{model}.jsonl"
     temporary = sets._inside(out, target.name + ".tmp")
@@ -140,7 +173,8 @@ def run(model: Literal["onnx-coreml", "onnx-cpu", "torch-mps"], pages: list[Path
                 outputs = runner(tensor)
                 regions = postprocess(*outputs, (width, height), resized)
                 infer_s = time.perf_counter() - start
-            row = dict(page=page.name, W=width, H=height, load_s=load_s, infer_s=infer_s, regions=regions)
+            row = dict(page=page.name, W=width, H=height, load_s=load_s, compile_s=compile_s,
+                       infer_s=infer_s, regions=regions)
             stream.write(json.dumps(row) + "\n")
             stream.flush()
     temporary.replace(target)
@@ -148,7 +182,7 @@ def run(model: Literal["onnx-coreml", "onnx-cpu", "torch-mps"], pages: list[Path
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("model", choices=["onnx-coreml", "onnx-cpu", "torch-mps"])
+    parser.add_argument("model", choices=BACKENDS)
     parser.add_argument("pages", type=Path)
     parser.add_argument("out", type=Path)
     args = parser.parse_args()

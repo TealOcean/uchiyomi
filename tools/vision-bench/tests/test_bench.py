@@ -2,10 +2,16 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tomllib
 
 import pytest
 
 SCRIPT = Path(__file__).parents[1] / "bench.sh"
+
+
+def test_uv_refuses_sdist_builds():
+    config = tomllib.loads((SCRIPT.parent / "pyproject.toml").read_text())
+    assert config.get("tool", {}).get("uv", {}).get("no-build") is True
 
 
 @pytest.fixture

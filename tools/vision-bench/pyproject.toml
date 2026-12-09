@@ -1,14 +1,17 @@
 [project]
 name = "vision-bench"
 version = "0.1.0"
-requires-python = ">=3.12,<3.13"
+requires-python = "==3.14.*"
 dependencies = ["pillow", "huggingface_hub", "numpy"]
 
 [project.optional-dependencies]
-models = ["onnxruntime==1.32.0", "torch==2.15.0", "transformers", "ray[serve]==2.61.0", "rfdetr==1.7.0"]
+models = ["onnxruntime==1.32.0", "torch==2.15.0", "transformers", "ray[serve]==2.61.0", "rfdetr==1.13.1"]
 
 [dependency-groups]
 dev = ["pytest"]
+
+[tool.uv]
+no-build = true
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

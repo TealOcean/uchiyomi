@@ -1,6 +1,6 @@
 # Vision benchmark kit
 
-Python 3.12 and uv utilities for the translated-page benchmark. This first slice
+Python 3.14 and uv utilities for the translated-page benchmark. This first slice
 provides verified model manifests, fetch/cleanup commands, private reading sets,
 Japanese exact/CER metrics, layout runners and layout scoring.
 The base environment and tests never import model runtimes.
@@ -103,6 +103,8 @@ their own children; no model downloads or model runtime imports are needed.
 The `models` optional extra holds the pinned ONNX, Torch and Ray runtimes plus
 transformers for later controller-run benchmarks. Do not install it for unit tests.
 The lockfile contains package SHA-256 hashes for reproducibility.
+The kit sets uv's `no-build = true`: installation requires compatible wheels and
+refuses to build an sdist. The lock retains sdist metadata for resolution.
 
 ## JMangaBench attribution and evaluation
 
@@ -138,6 +140,8 @@ Controller-run examples (install the `models` extra only for actual benchmarks):
 tools/vision-bench/bench.sh layout onnx-coreml "$PAGES_DIR" "$VISION_BENCH_ROOT/results"
 tools/vision-bench/bench.sh layout onnx-cpu "$PAGES_DIR" "$VISION_BENCH_ROOT/results"
 tools/vision-bench/bench.sh layout torch-mps "$PAGES_DIR" "$VISION_BENCH_ROOT/results"
+tools/vision-bench/bench.sh layout torch-mps-compiled "$PAGES_DIR" "$VISION_BENCH_ROOT/results"
+tools/vision-bench/bench.sh layout torch-mps-compiled-fp16 "$PAGES_DIR" "$VISION_BENCH_ROOT/results"
 tools/vision-bench/bench.sh layout_eval "$VISION_BENCH_ROOT/results/layout-onnx-coreml.jsonl" --groups "$HARNESS_LOGS" --crops "$VISION_BENCH_ROOT/sets/f" --out "$VISION_BENCH_ROOT/results/layout-eval.json"
 ```
 
@@ -145,9 +149,14 @@ All benchmark modules receive `HF_HUB_OFFLINE=1`; the explicit `fetch` command
 receives `0` so the controller can populate the verified files first. Runners call
 `fetch.model_dir` before loading. CoreML compiled models stay under
 `$VISION_BENCH_ROOT/coreml-cache`; a missing requested execution provider fails.
-Torch uses RF-DETR **1.7.0**, matching the checkpoint config, with no pretrained
-weights in its constructor and strict safetensors state loading. It never loads
-a pickle checkpoint. This loader is unit-tested with runtime doubles; actual
+Torch requires RF-DETR **1.13.1**; the checkpoint records **1.7.0** as its training
+version. It uses no pretrained weights in its constructor and loads safetensors
+strictly, adding only the empty deterministic keypoint-schema buffer introduced
+since training. It never loads a pickle checkpoint. The eager route uses MPS
+float32. The compiled routes use `inference(compile_backend="inductor")` on those
+same loaded weights, with float32 or float16 compute. A pinned-version internal
+prediction-context adapter returns raw arrays as float32 for the kit's unchanged
+postprocessor. These loaders are unit-tested with runtime doubles; actual
 checkpoint compatibility and speed require the controller's model run.
 
 Preprocessing scales the longest side to 1920, pads white at bottom/right, and
@@ -156,7 +165,11 @@ pairs across four usable classes, applies thresholds `.25/.3/.5/.4`, maps boxes
 back to page pixels, and crops mask logits to the page before scaling and encoding.
 RLE uses uncompressed alternating zero/one counts in **row-major** order (not the
 column order used by pycocotools). Empty detections keep their page row.
-`load_s` includes verified loading and construction; repeated per page for context.
+`load_s` includes verified loading, construction, compilation and warm-up; repeated
+per page for context. `compile_s` is the subset spent creating the compiled
+snapshot and warming the raw adapter, including MPS synchronization; it is zero
+for eager/ONNX backends. The compiled factory owns a copy of the loaded weights,
+so controller qualification must include its construction-time memory peak.
 `infer_s` includes preprocessing, inference, mask postprocessing and RLE, excluding
 image decoding and JSON writing. MPS inference synchronizes before timing ends.
 
