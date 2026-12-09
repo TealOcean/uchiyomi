@@ -9,7 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import { OcrWorker } from './ocr';
 import { TranslationModel } from './llm';
 import { MODELS, PACK_TAG, PACKS, platformKey, type EngineSize, type PinnedFile } from './pin';
-import { isDesktop } from '../desktop';
+import { flagOn, isDesktop } from '../desktop';
 
 /**
  * The translation engine: an optional download (Admin -> Settings -> Translate pages), never part of the image. Until
@@ -221,7 +221,7 @@ export async function acquireEngine(): Promise<Engine> {
   procs = {
     ocr: new OcrWorker(pack, Math.min(4, threads)),
     model: new TranslationModel(url
-      ? { url, threads }
+      ? { url, threads, vision: flagOn(process.env.TRANSLATE_ENGINE_VISION) }
       : {
         bin: path.join(pack, 'bin', 'llama-server'),
         model: path.join(dir, 'models', inst.size!, 'model.gguf'),

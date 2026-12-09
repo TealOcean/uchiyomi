@@ -9,6 +9,8 @@ export interface ModelRun {
   model?: string;
   /** The vision projector: with it the model can be shown the page (the large model only). */
   mmproj?: string;
+  /** An external server whose model accepts page images (explicit opt-in). */
+  vision?: boolean;
   /** The large model carries its own draft heads (multi-token prediction): speculative decoding at no extra memory. */
   mtp?: boolean;
   threads: number;
@@ -37,7 +39,7 @@ export class TranslationModel {
 
   constructor(private readonly run: ModelRun) {}
 
-  get vision(): boolean { return !!this.run.mmproj; }
+  get vision(): boolean { return !!this.run.mmproj || !!this.run.vision; }
   get running(): boolean { return !!this.base && (!!this.run.url || (!!this.child && this.child.exitCode == null)); }
 
   private async start(): Promise<string> {

@@ -19,6 +19,8 @@ import { renderPage, type Region } from './render';
 export const PIPELINE_VERSION = 1;
 /** How many bubbles from the chapter's earlier pages go along as context. */
 const CONTEXT_LINES = 12;
+/** 1024 px read garbled captions best; larger was slower and no better. */
+const PAGE_IMAGE_WIDTH = 1024;
 
 const base = (lang: string) => lang.toLowerCase().split(/[-_]/)[0];
 
@@ -56,12 +58,23 @@ export async function translatePage(bookId: string, pageNo: number, lang: string
     const previous = await previousLines(bookId, pageNo, lang, engine);
     // The model looks at the page itself only when the OCR text looks unreliable: a third of the time per page.
     const look = e.model.vision && ocrLooksUnreliable(bubbles, base(src));
-    const msg = pageText(bubbles, { title: b.title, sourceLang: src, names, previous }, look);
+    const ctx = { title: b.title, sourceLang: src, names, previous };
+    const msg = pageText(bubbles, ctx, look);
     const content = look
-      ? [{ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${(await sharp(page.bytes).resize({ width: 640, withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer()).toString('base64')}` } },
+      ? [{ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${(await sharp(page.bytes).resize({ width: PAGE_IMAGE_WIDTH, withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer()).toString('base64')}` } },
         { type: 'text', text: msg }]
       : msg;
-    const ans = await e.model.chat(systemPrompt(lang), content, answerSchema(bubbles.length));
+    let ans;
+    try {
+      ans = await e.model.chat(systemPrompt(lang), content, answerSchema(bubbles.length));
+    } catch (error) {
+      if (!look) throw error;
+      // Keep only known error text: free-form server errors can echo the page, URLs or credentials.
+      const message = error instanceof Error ? error.message : '';
+      const reason = /^(?:the translation model answered \d{3}|the translation model gave no answer|fetch failed|The operation was aborted(?: due to timeout)?|This operation was aborted)\b/.exec(message)?.[0] ?? 'model request failed';
+      console.warn(`[translate] page image failed; retrying text only: ${reason.slice(0, 200)}`);
+      ans = await e.model.chat(systemPrompt(lang), pageText(bubbles, ctx, false), answerSchema(bubbles.length));
+    }
     const parsed = parseAnswer(ans.text, bubbles.length);
     regions = bubbles.map((bb, i) => ({ box: bb.box, source: bb.text, text: parsed.lines[i], letter: median(bb.lines.map((l) => Math.min(l[2] - l[0], l[3] - l[1]))) }));
     // A name keeps the spelling it was first given in this series: the next pages are told it.

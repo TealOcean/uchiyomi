@@ -33,8 +33,8 @@ const S = 's_tr_series', FOLDER = 'T!tr/Ribbon';
 const A = 'b_tr_ch1', B = 'b_tr_ch2';
 const USERS = ['tr-admin', 'tr-member', 'tr-walled'];
 const ids: Record<string, string> = {};
-/** Each page is a plain picture whose width says which page it is: 300 + 10 x chapter + page. */
-const widthOf = (ch: number, page: number) => 300 + 10 * ch + page;
+/** Each page's width identifies it; chapter 2 is wider than the image sent to the model. */
+const widthOf = (ch: number, page: number) => (ch === 2 ? 1300 : 300) + 10 * ch + page;
 
 let q: any, app: any, sharp: any;
 let engine: typeof import('../src/lib/translate/engine');
@@ -49,6 +49,7 @@ let ocrGate: Promise<void> | null = null;
 let ocrScore = 0.97;
 let modelAnswer: (n: number) => string = (n) => JSON.stringify({ lines: Array.from({ length: n }, (_, i) => `Line ${i + 1}`), names: [{ source: '笛子', target: 'Fueko' }] });
 let modelFails: string | null = null;
+let modelFailsWithPage: string | null = null;
 let vision = false;
 
 const fakeEngine = () => ({
@@ -65,6 +66,7 @@ const fakeEngine = () => ({
   model: {
     async chat(system: string, content: unknown) {
       told.push({ system, content });
+      if (modelFailsWithPage && Array.isArray(content)) throw new Error(modelFailsWithPage);
       if (modelFails) throw new Error(modelFails);
       return { text: modelAnswer(1), timings: {} };
     },
@@ -140,7 +142,7 @@ beforeEach(async () => {
   queue.clearQueue();
   read.length = 0;
   told.length = 0;
-  ocrGate = null; ocrScore = 0.97; modelFails = null; vision = false;
+  ocrGate = null; ocrScore = 0.97; modelFails = null; modelFailsWithPage = null; vision = false;
   await q('DELETE FROM page_translations WHERE book_id = ANY($1)', [[A, B]]);
   await q('DELETE FROM translate_names WHERE series_id = $1', [S]);
   installed(true);
@@ -166,7 +168,7 @@ const status = async (book: string, who = 'tr-member') => {
   return r.json();
 };
 /** The page number a fake OCR call was for. */
-const pageOf = (w: number, ch: number) => w - 300 - 10 * ch;
+const pageOf = (w: number, ch: number) => w - widthOf(ch, 0);
 
 test('off until the engine is downloaded AND the switch is on', { skip }, async () => {
   for (const [dl, on] of [[false, true], [true, false]] as const) {
@@ -239,6 +241,15 @@ test('the model is told the series\' names and the lines before, and is shown th
   // Reintroduce by always sending text: the model never sees the page it is guessing about.
   assert.ok(Array.isArray(told[0].content), 'text and the page');
   assert.match(told[0].content[0].image_url.url, /^data:image\/jpeg;base64,/);
+  const jpeg = Buffer.from(told[0].content[0].image_url.url.split(',')[1], 'base64');
+  assert.equal((await sharp(jpeg).metadata()).width, 1024, 'a wide page is sent at 1024 px');
+  // A smaller page keeps its original width.
+  await q('DELETE FROM page_translations WHERE book_id = $1', [A]);
+  told.length = 0;
+  await ask(A, 3);
+  await queue._queueSettled();
+  const smallJpeg = Buffer.from(told[0].content[0].image_url.url.split(',')[1], 'base64');
+  assert.equal((await sharp(smallJpeg).metadata()).width, widthOf(1, 3), 'a small page is not enlarged');
   // A model with no eyes is never sent a picture.
   vision = false;
   told.length = 0;
@@ -246,6 +257,62 @@ test('the model is told the series\' names and the lines before, and is shown th
   await ask(B, 1);
   await queue._queueSettled();
   assert.equal(typeof told[0].content, 'string');
+});
+
+test('a refused page image is retried once as text and its translation is kept', { skip }, async (t) => {
+  const warning = t.mock.method(console, 'warn', () => {});
+  vision = true;
+  ocrScore = 0.5;
+  modelFailsWithPage = `the translation model answered 400: https://example.com data:image/jpeg;base64,${'A'.repeat(400)}`;
+  await ask(B, 2);
+  await queue._queueSettled();
+  assert.equal(told.length, 2, 'exactly one text retry');
+  assert.ok(Array.isArray(told[0].content));
+  assert.match(told[0].content[1].text, /The image is this page/);
+  assert.equal(typeof told[1].content, 'string');
+  assert.doesNotMatch(told[1].content, /The image is this page/);
+  assert.equal(told[1].content, told[0].content[1].text.replace('The image is this page. ', ''));
+  assert.equal(told[1].system, told[0].system);
+  assert.deepEqual(warning.mock.calls.map((c) => c.arguments), [
+    ['[translate] page image failed; retrying text only: the translation model answered 400'],
+  ], 'one bounded warning, without the server body, URL or image data');
+  const row = (await q('SELECT status, regions, error FROM page_translations WHERE book_id = $1 AND page = 2', [B]))[0];
+  assert.equal(row.status, 'done');
+  assert.equal(row.regions[0].text, 'Line 1');
+  assert.equal(row.error, null);
+  assert.deepEqual((await status(B)).failed, []);
+});
+
+test('when the page image and text retry both fail, the second error is kept', { skip }, async (t) => {
+  const warning = t.mock.method(console, 'warn', () => {});
+  vision = true;
+  ocrScore = 0.5;
+  modelFailsWithPage = 'images are unsupported';
+  modelFails = 'the text-only answer failed';
+  await ask(B, 2);
+  await queue._queueSettled();
+  assert.equal(told.length, 2, 'the second failure is not retried');
+  assert.ok(Array.isArray(told[0].content));
+  assert.equal(typeof told[1].content, 'string');
+  assert.deepEqual(warning.mock.calls.map((c) => c.arguments), [
+    ['[translate] page image failed; retrying text only: model request failed'],
+  ], 'unrecognized error details are not logged');
+  const row = (await q('SELECT status, error FROM page_translations WHERE book_id = $1 AND page = 2', [B]))[0];
+  assert.deepEqual(row, { status: 'failed', error: modelFails });
+  assert.deepEqual((await status(B)).failed, [2]);
+});
+
+test('a text-only request that fails is not retried', { skip }, async (t) => {
+  const warning = t.mock.method(console, 'warn', () => {});
+  vision = true;
+  modelFails = 'the text-only answer failed';
+  await ask(B, 2);
+  await queue._queueSettled();
+  assert.equal(told.length, 1);
+  assert.equal(warning.mock.callCount(), 0);
+  assert.equal(typeof told[0].content, 'string', 'reliable OCR needs no image');
+  const row = (await q('SELECT status, error FROM page_translations WHERE book_id = $1 AND page = 2', [B]))[0];
+  assert.deepEqual(row, { status: 'failed', error: modelFails });
 });
 
 test('a page that fails is kept as failed; an engine that cannot run stops the queue and says why', { skip }, async () => {
