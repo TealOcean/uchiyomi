@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import sharp from 'sharp';
-import { prepareTranslation, renderPage, type Region } from '../src/lib/translate/render';
+import { prepareTranslation, renderPage, type GroupReport, type Region } from '../src/lib/translate/render';
 import * as renderer from '../src/lib/translate/render';
 
 const W = 400, H = 300;
@@ -37,6 +37,83 @@ async function ink(bytes: Buffer, [x0, y0, x1, y1]: [number, number, number, num
 
 const TEXT_BOX: Region['box'] = [130, 120, 270, 180];
 const region = (o: Partial<Region> = {}): Region => ({ box: TEXT_BOX, text: 'Hi', source: 'こんにちは世界', letter: 15, ...o });
+
+test('the report says what happened to each group', async () => {
+  const before = await page({ bubble: true });
+  const report: GroupReport[] = [];
+  const out = await renderPage(before, [region()], 'en', NO_FONTS, report);
+  assert.equal(report.length, 1);
+  const entry = report[0];
+  assert.equal(entry.n, 1);
+  assert.equal(entry.source, region().source);
+  assert.equal(entry.text, 'Hi');
+  assert.equal(entry.letter, 15);
+  assert.equal(entry.dark, false);
+  assert.equal(entry.outcome, 'fit');
+  assert.equal(entry.mask?.centroidInside, true);
+  assert.deepEqual(entry.paint, entry.mask?.bounds);
+  assert.ok(entry.paint);
+  assert.ok(entry.room && entry.room.every((side) => side >= 8));
+  assert.ok(entry.size && entry.size >= 9);
+  assert.equal(entry.glyphPx, entry.size);
+  assert.ok(entry.textRect);
+  const withoutReport = await renderPage(before, [region()], 'en', NO_FONTS);
+  assert.deepEqual(out.buffer, withoutReport.buffer, 'reporting leaves the drawing unchanged');
+});
+
+test('the report records a skipped sound effect', async () => {
+  const before = await page({ bubble: false });
+  const report: GroupReport[] = [];
+  const out = await renderPage(before, [region({ source: 'ドン!', text: 'Boom!' })], 'en', NO_FONTS, report);
+  assert.equal(report.length, 1);
+  assert.deepEqual(report[0], {
+    n: 1, source: 'ドン!', text: 'Boom!', letter: 15, dark: false, outcome: 'sfx-skip',
+    mask: null, paint: null, room: null, size: null, glyphPx: null, textRect: null,
+  });
+  assert.equal(await ink(out.buffer, TEXT_BOX), await ink(before, TEXT_BOX));
+});
+
+test('no report entries for regions with nothing to say', async () => {
+  const before = await page({ bubble: true });
+  for (const regions of [[], [region({ text: '  ' })]]) {
+    const report: GroupReport[] = [];
+    await renderPage(before, regions, 'en', NO_FONTS, report);
+    assert.deepEqual(report, []);
+  }
+});
+
+test('the report records the glyph size after scaling', async () => {
+  const before = await page({ bubble: true });
+  const report: GroupReport[] = [];
+  await renderPage(before, [region({ text: 'A very long translation. '.repeat(100) })], 'en', NO_FONTS, report);
+  assert.equal(report.length, 1);
+  const entry = report[0];
+  assert.equal(entry.outcome, 'scaled');
+  assert.equal(entry.size, 9);
+  assert.ok(entry.glyphPx !== null && entry.glyphPx > 0 && entry.glyphPx < entry.size);
+  assert.ok(entry.textRect && entry.room);
+  assert.ok(entry.textRect[2] - entry.textRect[0] <= entry.room[0]);
+  assert.ok(entry.textRect[3] - entry.textRect[1] <= entry.room[1]);
+});
+
+test('the report records a group painted without room for text', async () => {
+  const before = await sharp(Buffer.from(`<svg width="400" height="300" xmlns="http://www.w3.org/2000/svg">
+    <rect width="400" height="300" fill="white"/>
+    <rect x="160" y="143" width="80" height="14" fill="white" stroke="black" stroke-width="2"/>
+    <rect x="180" y="147" width="20" height="4" fill="black"/>
+  </svg>`)).png().toBuffer();
+  const report: GroupReport[] = [];
+  await renderPage(before, [region({ box: [165, 145, 235, 155], letter: 3 })], 'en', NO_FONTS, report);
+  assert.equal(report.length, 1);
+  const entry = report[0];
+  assert.equal(entry.outcome, 'painted-no-text');
+  assert.ok(entry.mask);
+  assert.deepEqual(entry.paint, entry.mask.bounds);
+  assert.equal(entry.room, null);
+  assert.equal(entry.size, null);
+  assert.equal(entry.glyphPx, null);
+  assert.equal(entry.textRect, null);
+});
 
 test('an open region returns when the page cap is fractional and rounds down', async () => {
   const before = await sharp(Buffer.from(`<svg width="800" height="1122" xmlns="http://www.w3.org/2000/svg">

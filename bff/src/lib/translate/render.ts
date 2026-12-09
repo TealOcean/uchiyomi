@@ -30,6 +30,24 @@ export interface Region {
   letter: number;
 }
 
+export type GroupOutcome = 'fit' | 'scaled' | 'painted-no-text' | 'sfx-skip';
+
+/** What happened to one group, in drawing order. Unused drawing measurements are null. */
+export interface GroupReport {
+  n: number;
+  source: string;
+  text: string;
+  letter: number;
+  dark: boolean;
+  outcome: GroupOutcome;
+  mask: { bounds: Region['box']; centroidInside: boolean } | null;
+  paint: Region['box'] | null;
+  room: [number, number] | null;
+  size: number | null;
+  glyphPx: number | null;
+  textRect: Region['box'] | null;
+}
+
 /** Fonts in the download's fonts/ folder, by the target language's script. */
 const FONTS = {
   latin: ['ComicNeue-Bold.ttf', 'Comic Neue, Noto Sans, Noto Sans SC Bold'],
@@ -283,9 +301,9 @@ async function fitText(text: string, dark: boolean, font: string, w: number, h: 
     return { ...t, width: t.info.width, height: t.info.height };
   });
   const t = choice.measured;
-  if (choice.fits) return { ...t, size: choice.size, fits: true };
+  if (choice.fits) return { ...t, size: choice.size, fits: true, preW: t.info.width };
   const fit = await sharp(t.data).resize({ width: w, height: h, fit: 'inside' }).png().toBuffer({ resolveWithObject: true });
-  return { ...fit, size: choice.size, fits: false };
+  return { ...fit, size: choice.size, fits: false, preW: t.info.width };
 }
 
 /** How much two boxes overlap: the shared area over the smaller one's. */
@@ -298,9 +316,10 @@ const middle = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1];
 
 /**
  * The translated copy of a page: `bytes` is the page as stored, `regions` the bubbles (in the page's pixels) with their
- * translations, in reading order. Returns bytes in the page's own format.
+ * translations, in reading order. Returns bytes in the page's own format. Appends one report entry per nonempty group
+ * when requested, including groups skipped as sound effects or painted without text.
  */
-export async function renderPage(bytes: Buffer, regions: Region[], lang: string, fontDir: string): Promise<{ buffer: Buffer; contentType: string }> {
+export async function renderPage(bytes: Buffer, regions: Region[], lang: string, fontDir: string, report?: GroupReport[]): Promise<{ buffer: Buffer; contentType: string }> {
   await registerFonts(fontDir);
   const meta = await sharp(bytes).metadata();
   const W = meta.width ?? 0, H = meta.height ?? 0;
@@ -332,6 +351,17 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
     const first = g[0];
     const text = g.map((s) => s.text).join(cjk ? '' : ' ');
     const letter = middle(g.map((s) => s.r.letter));
+    const entry: GroupReport | undefined = report ? {
+      n: g.length, source: g.map((s) => s.r.source).join('|'), text, letter, dark: first.bg.dark,
+      outcome: 'painted-no-text',
+      mask: first.mask ? {
+        bounds: first.mask.bounds,
+        centroidInside: !!first.mask.inside[(Math.round(first.mask.cy) - first.mask.y0) * first.mask.w
+          + Math.round(first.mask.cx) - first.mask.x0],
+      } : null,
+      paint: null, room: null, size: null, glyphPx: null, textRect: null,
+    } : undefined;
+    if (entry) report!.push(entry);
     let areas: Region['box'][];
     if (first.mask) {
       const { mask, bg } = first;
@@ -341,17 +371,22 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
         ov[k * 4] = bg.rgb[0]; ov[k * 4 + 1] = bg.rgb[1]; ov[k * 4 + 2] = bg.rgb[2]; ov[k * 4 + 3] = 255;
       }
       comps.push({ input: ov, raw: { width: mask.w, height: mask.h, channels: 4 }, left: mask.x0, top: mask.y0 });
+      if (entry) entry.paint = mask.bounds;
       areas = [innerRect(mask), centredRect(mask, 1), centredRect(mask, 1.5)];
     } else {
       // Not in a closed bubble: a caption or a sound effect drawn on the art. A few characters (咚咚, ドン) are a sound
       // effect, left as drawn; anything longer is a caption, set in a rounded box.
       const { box, bg, r } = first;
-      if ([...r.source.replace(/[\s.…!?！？。、~～-]/g, '')].length <= 3) continue;
+      if ([...r.source.replace(/[\s.…!?！？。、~～-]/g, '')].length <= 3) {
+        if (entry) entry.outcome = 'sfx-skip';
+        continue;
+      }
       const pad = Math.round(Math.min(box[2] - box[0], box[3] - box[1]) * 0.12) + 4;
       const area: Region['box'] = [Math.max(0, box[0] - pad), Math.max(0, box[1] - pad), Math.min(W, box[2] + pad), Math.min(H, box[3] + pad)];
       areas = [area];
       const aw = area[2] - area[0], ah = area[3] - area[1], rad = Math.round(Math.min(aw, ah) * 0.18);
       comps.push({ input: Buffer.from(`<svg width="${aw}" height="${ah}"><rect width="${aw}" height="${ah}" rx="${rad}" ry="${rad}" fill="rgb(${bg.rgb.join(',')})"/></svg>`), left: area[0], top: area[1] });
+      if (entry) entry.paint = area;
     }
     let chosen: { area: Region['box']; t: Awaited<ReturnType<typeof fitText>>; w: number; h: number } | undefined;
     for (const area of areas) {
@@ -367,8 +402,17 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
     }
     if (!chosen) continue;
     const { area, t } = chosen;
-    comps.push({ input: t.data, left: area[0] + Math.round((area[2] - area[0] - t.info.width) / 2),
-      top: area[1] + Math.round((area[3] - area[1] - t.info.height) / 2) });
+    const left = area[0] + Math.round((area[2] - area[0] - t.info.width) / 2);
+    const top = area[1] + Math.round((area[3] - area[1] - t.info.height) / 2);
+    if (entry) {
+      entry.outcome = t.fits ? 'fit' : 'scaled';
+      entry.room = [chosen.w, chosen.h];
+      entry.size = t.size;
+      // Match the assessment's one-decimal glyph estimate using the bitmap width before resizing.
+      entry.glyphPx = t.fits ? t.size : +(t.size * Math.min(1, t.info.width / Math.max(1, t.preW))).toFixed(1);
+      entry.textRect = [left, top, left + t.info.width, top + t.info.height];
+    }
+    comps.push({ input: t.data, left, top });
   }
   const img = sharp(bytes).composite(comps);
   const fmt = meta.format === 'png' ? 'png' : meta.format === 'webp' ? 'webp' : 'jpeg';
