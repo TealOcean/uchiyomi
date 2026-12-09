@@ -1,0 +1,20 @@
+[project]
+name = "vision-bench"
+version = "0.1.0"
+requires-python = "==3.14.*"
+dependencies = ["pillow", "huggingface_hub", "numpy"]
+
+[project.optional-dependencies]
+coreml = ["coremltools==9.1.dev1"]
+models = ["onnxruntime==1.32.0", "torch==2.15.0", "transformers", "rfdetr==1.13.1", "opencv-python-headless==5.1.0.95"]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.uv]
+no-build = true
+prerelease-package = { coremltools = "allow" }
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

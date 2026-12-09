@@ -1,0 +1,87 @@
+# Frozen by vbench.fetch --resolve. Review changes before fetching.
+
+[pins."layout-onnx"]
+repo = "erdeneetemp/koharu-layout-highres-onnx"
+revision = "a5818861f184f496c2e45063c9542ffb7abccd37"
+source_revision = "main"
+[pins."layout-onnx".files]
+"model.onnx" = "b2f8807dfd00adc82233f4456e79a32fdc32d658ddb2a7a0182c523c638e52ea"
+
+[pins."layout-torch"]
+repo = "mayocream/koharu-layout-highres"
+revision = "68077eb09401a46e548190ff2786bd405113ea8b"
+source_revision = "68077eb"
+[pins."layout-torch".files]
+"model.safetensors" = "03de2f77281974f5084cdd8652ace2b55dc15ac0378aed66654e62537cdda255"
+"config.json" = "ef4697d18fcdab4e9237e1e6890ea6e7efe4efa063f0088e3600e43fb72a7c29"
+
+[pins."mocr-ar"]
+repo = "muscgab/manga-ocr-ar-experimental"
+revision = "20208154a8d34dc6e5fc13ba81bc35f0a2f1a26e"
+source_revision = "main"
+[pins."mocr-ar".files]
+"model.safetensors" = "11a599c54919884a6bef61e7070ec40f0a618c8f1ecfa5a6198122e990981d21"
+"config.json" = "692bf989b2e2b37f8c2e99f9f3f8ac0876302749dc5bd74541f14905b906a4ec"
+"vocab.json" = "f3b40a15fbad71338097273d4e6e5c7f45bec339e7e5741ef0abf9c53a519701"
+"infer.py" = "941df989b1b4ddaccf03c9a100099f93db5506a8ff6fdbf052d3a86fac009b4b"
+
+[pins."baberu"]
+repo = "genshiai-daichi/baberu-ocr"
+revision = "b9868433dbda3ed9ba1357d008599ff4ada873d5"
+source_revision = "v1.2"
+[pins."baberu".files]
+"onnx/decoder_prefill_int8.onnx" = "187a59cb61d3870f1f97c9eb027eb34ff19d023fba801cda113a13870be0b724"
+"onnx/decoder_step_int8.onnx" = "46640b0b3db77f0f0eef660bbe5dc9126a5e0fb49eb2786b2edba7b0371d9769"
+"onnx/vision_fp16.onnx" = "12dd22685ea75c0da3166be9dc3c2622a21d99a9919320d9192702f388e55e5c"
+"onnx/vision_int4.onnx" = "1967ecef502e4c1e1e7c512ea0a2e06396b39ded87a8a9cc77bd7db2e981a361"
+"tokenizer/vocab.json" = "681de4eb83154a397af49e2ddae4705041b12a22e16fe00860b829e889e5f47c"
+"tokenizer/tokenizer_config.json" = "c6c8004b1d310bd7c56455387c25cdf4da28594bbd5713aaa3fddfd5eac8f483"
+"config.json" = "243f4199d5f9dc702480895d5c85085bf72a7ccd19fd56c2b57074b15f16a6b0"
+
+[pins."hayai"]
+repo = "JustANormalTinkerer/hayai-ocr-v2.7-supernova"
+revision = "90fc61482c33858ee9ea227cd797f6fdff33345c"
+source_revision = "main"
+[pins."hayai".files]
+"model.safetensors" = "3d8c1971cfb7d2e6d8070041389673ceefed5dc597c9cefbc13be54f837f53cf"
+"config.json" = "e5cf0e59b888ef29155edb40b28f42184b1e22523fca3b38ba62261e743cb91b"
+"configuration_hayai.py" = "bbff66c6a1bb7ee2f8097359992546e1c440b65285c608c22c41b204d13927fe"
+"modeling_hayai.py" = "106da8660e78aec0b6174d71e9045a2ad0022691e8a5bd0b2e9cb157b50d987a"
+"preprocessor_config.json" = "bd64b7f81adb30a4d6ab4a24cda78ddad3eced0c1dfa6c58d87ed10dd069de95"
+"processing_hayai.py" = "b7ab25241456e6d3e20d74dedb33c22ef7aeb9c841d378c3f8da096029fc0142"
+"processor_config.json" = "0da16f576f41bc6ab34f456d2cc2a9ef89b9076d68b9e86b612bfb94da5478cb"
+"tokenizer.json" = "f8a0a909c628a684fe463094614e236a8b1d3609e7770f77e7beafaf1056bf13"
+"tokenizer_config.json" = "6fb6c69afaedf1275872d3e62e276fd4467bd00da7a84cbbb5566a2cd28f58f6"
+
+[pins."lama"]
+repo = "mayocream/lama-manga"
+revision = "f91c85b26913b3e83f9877867b4c336da3675238"
+source_revision = "main"
+[pins."lama".files]
+"lama-manga.safetensors" = "a790515e9da839b8d89af7d565ceb110d908b7d6fbdb991f2acb2ec7d9b08bdb"
+"config.json" = "410981bebc8a19fc3665a4c7fa4d3feff1dd78e2bc0cb315dd6432fb51e39076"
+
+# Apache-2.0; local vision config prevents Hayai's implicit Hub config lookup.
+[pins."siglip2-config"]
+repo = "google/siglip2-base-patch16-naflex"
+revision = "b53b807d3a2d5e2b3911292f2d69e5341cdc064c"
+source_revision = "main"
+[pins."siglip2-config".files]
+"config.json" = "c0b8c2e7f0527b0bea1b1d9abe0381c0f294352df92439c54590b8420e539118"
+
+[pins."paddle-pack"]
+repo = "https://github.com/AngeloSha/uchiyomi"
+revision = "translate-v1"
+source_revision = "translate-v1"
+[pins."paddle-pack".files]
+"ocr/rec.onnx" = "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884"
+"ocr/rec.txt" = "b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d"
+
+[pins."jmangabench"]
+repo = "muscgab/JMangaBench_Hard"
+repo_type = "dataset"
+revision = "66ddc4c212779cbe5138252c2bdd83990d72a864"
+source_revision = "66ddc4c212779cbe5138252c2bdd83990d72a864"
+selection = "jmb"
+[pins."jmangabench".files]
+"crops/metadata.jsonl" = "d31f5b0dafad41fe15f64ac0c5e19b47265dbe61cc5a90d2b89056c1060ff826"

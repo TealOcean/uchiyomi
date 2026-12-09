@@ -49,6 +49,7 @@ test('the report says what happened to each group', async () => {
   assert.equal(report.length, 1);
   const entry = report[0];
   assert.equal(entry.n, 1);
+  assert.deepEqual(entry.boxes, [TEXT_BOX], 'the group carries its source boxes');
   assert.equal(entry.source, region().source);
   assert.equal(entry.text, 'Hi');
   assert.equal(entry.letter, 15);
@@ -72,7 +73,7 @@ test('the report records a skipped sound effect', async () => {
   const out = await renderPage(before, [region({ source: 'ドン!', text: 'Boom!' })], 'en', NO_FONTS, report);
   assert.equal(report.length, 1);
   assert.deepEqual(report[0], {
-    n: 1, source: 'ドン!', text: 'Boom!', letter: 15, dark: false, outcome: 'sfx-skip',
+    n: 1, boxes: [TEXT_BOX], source: 'ドン!', text: 'Boom!', letter: 15, dark: false, outcome: 'sfx-skip',
     mask: null, paint: null, room: null, size: null, glyphPx: null, textRect: null, wrap: null,
   });
   assert.equal(await ink(out.buffer, TEXT_BOX), await ink(before, TEXT_BOX));
