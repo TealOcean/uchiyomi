@@ -2274,6 +2274,27 @@ ${DISCOVERY_HUB_DDL}
 ALTER TABLE import_batches    ADD COLUMN IF NOT EXISTS mark_read    boolean NOT NULL DEFAULT false;
 ALTER TABLE import_candidates ADD COLUMN IF NOT EXISTS read_numbers real[]  NOT NULL DEFAULT '{}';
 ALTER TABLE import_candidates ADD COLUMN IF NOT EXISTS marked_read  int     NOT NULL DEFAULT 0;
+
+-- Translated pages through the page-vision helper (workstream D, lib/translate/vision.ts). The admin's override of
+-- TRANSLATE_VISION_URL / TRANSLATE_VISION_KEY (NULL: the container's environment decides; lib/translate/visionSettings.ts),
+-- and the caption cleanup patches the helper returns for a page, one row per region, deleted with their translation.
+-- Additive: an older version boots on this schema and never reads them.
+ALTER TABLE server_settings ADD COLUMN IF NOT EXISTS translate_vision_url text;
+ALTER TABLE server_settings ADD COLUMN IF NOT EXISTS translate_vision_key text;
+CREATE TABLE IF NOT EXISTS page_translation_patches (
+  book_id   text NOT NULL,
+  page      int  NOT NULL,
+  lang      text NOT NULL,
+  engine    text NOT NULL,
+  region_id text NOT NULL,
+  x         int  NOT NULL,
+  y         int  NOT NULL,
+  w         int  NOT NULL,
+  h         int  NOT NULL,
+  png       bytea NOT NULL,
+  PRIMARY KEY (book_id, page, lang, engine, region_id),
+  FOREIGN KEY (book_id, page, lang, engine) REFERENCES page_translations (book_id, page, lang, engine) ON DELETE CASCADE
+);
 `;
 
 // Serialises migrate() across processes. CREATE TABLE IF NOT EXISTS is not safe to run concurrently:

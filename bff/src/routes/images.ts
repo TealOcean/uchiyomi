@@ -873,7 +873,7 @@ export const serveLibBookPage = async (req: FastifyRequest, reply: FastifyReply,
     return page;
   };
   if (tl && !w) {
-    const engine = (await translateOn()) ? await engineKey() : null;
+    const engine = (await translateOn()) ? await engineKey(id) : null;
     const done = engine ? await doneTranslation(id, pageNo, tl, engine) : null;
     if (done && engine) {
       return serveImage(req, reply, `lib-page:${id}:${pageNo}:tl${tl}:${engine}:r${RENDER_VERSION}:${done.at}${fit ? `:fit${fit}` : ''}:${fileVersion}`, async () => {

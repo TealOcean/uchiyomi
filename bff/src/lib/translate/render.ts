@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import sharp from 'sharp';
+import type { VisionData } from './vision';
 
 /**
  * Translated pages, step 3: the translated copy of a page. Each translated bubble is painted over in the bubble's own
@@ -31,6 +32,8 @@ export interface Region {
   /** What OCR read there, and the height of its lettering (its lines' thickness, px). */
   source: string;
   letter: number;
+  /** What the page-vision helper found here (vision.ts); absent on pages read by OCR. */
+  vision?: VisionData;
 }
 
 export type GroupOutcome = 'fit' | 'scaled' | 'boxed' | 'no-room' | 'sfx-skip';

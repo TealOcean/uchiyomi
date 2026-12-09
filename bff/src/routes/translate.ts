@@ -16,14 +16,17 @@ import { clearQueue, engineKey, pagesWanted, queueProblem, requestPages, transla
 
 const vc = (req: FastifyRequest): ViewCtx => (req as any).viewCtx as ViewCtx;
 
-/** The installed engine's key when members can translate (the switch is on and the engine downloaded), else null. */
-async function available(): Promise<string | null> {
+/**
+ * The installed engine's key when members can translate (the switch is on and the engine downloaded), else null. With a
+ * chapter, the key its pages are stored under (the page-vision helper's own when it reads them; queue.ts engineKey).
+ */
+async function available(bookId?: string): Promise<string | null> {
   if (!(await translateOn())) return null;
-  return engineKey();
+  return engineKey(bookId);
 }
 
 async function bookStatus(bookId: string, lang: string) {
-  const key = await available();
+  const key = await available(bookId);
   if (!key) return { available: false, problem: null, pages: {}, failed: [], pending: 0 };
   const rows = await q<{ page: number; status: string; at: string }>(
     `SELECT page, status, (extract(epoch FROM created_at) * 1000)::bigint::text AS at FROM page_translations
@@ -65,7 +68,7 @@ export default async function translateRoutes(app: FastifyInstance) {
     const from = Number(body.from ?? 1);
     if (!lang || !Number.isInteger(from) || from < 1) return reply.code(400).send({ error: 'bad_request' });
     if (!(await visibleBookFile(id, vc(req)))) return reply.code(404).send({ error: 'no_book' });
-    const key = await available();
+    const key = await available(id);
     if (!key) return reply.code(409).send({ error: 'translate_off' });
     const b = await one<{ pages: number }>('SELECT pages FROM lib_books WHERE id = $1', [id]);
     // Only the pages not translated yet: a chapter read again is not queued, and its reader is not told "Translating…".
