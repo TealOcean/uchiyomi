@@ -7,12 +7,15 @@ import inspect
 import os
 from pathlib import Path
 import plistlib
+import re
 import shlex
+import shutil
 import signal
 import socket
 import stat
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
@@ -187,6 +190,11 @@ class FakeLaunchctl:
     def __init__(self, loaded=(), disabled=""):
         self.calls, self.loaded, self.disabled = [], set(loaded), disabled
 
+    def enabled(self, label):
+        """What launchctl enable does: the label's disabled entry becomes an enabled one."""
+        self.disabled = re.sub(r'"' + re.escape(label) + r'"\s*=>\s*(disabled|true)\b', f'"{label}" => enabled',
+                               self.disabled)
+
     def __call__(self, args):
         self.calls.append(list(args))
         if args[0] == "print":
@@ -196,6 +204,8 @@ class FakeLaunchctl:
             return subprocess.CompletedProcess(args, 0, self.disabled, "")
         if args[0] == "bootout":
             self.loaded.discard(args[1].rsplit("/", 1)[-1])
+        if args[0] == "enable":
+            self.enabled(args[1].rsplit("/", 1)[-1])
         return subprocess.CompletedProcess(args, 0, "", "")
 
 
@@ -245,7 +255,6 @@ def test_uninstall_removes_listed_paths(tmp_path):
     uid = os.getuid()
     for label in (LABEL, MENU):
         assert ["bootout", f"gui/{uid}/{label}"] in launchctl.calls
-        assert ["enable", f"gui/{uid}/{label}"] in launchctl.calls
     assert (home / "Library/LaunchAgents").is_dir() and (home / "Library/Logs").is_dir()
 
 
@@ -383,8 +392,36 @@ def test_uninstall_fails_when_an_agent_stays_loaded(tmp_path):
 def test_uninstall_fails_when_the_disabled_entry_stays(tmp_path, entry):
     home, root, _ = make_install(tmp_path)
     disabled = f'disabled services = {{\n\t"other" => disabled\n\t{entry}\n}}\n'
-    code, _, _ = run_uninstall(tmp_path, home, root, launchctl=FakeLaunchctl(disabled=disabled))
+
+    class Stuck(FakeLaunchctl):
+        def enabled(self, label):
+            pass  # The enable doesn't take.
+
+    code, _, _ = run_uninstall(tmp_path, home, root, launchctl=Stuck(disabled=disabled))
     assert code != 0
+
+
+@pytest.mark.parametrize("entry", [f'"{LABEL}" => disabled', f'"{MENU}" => true'])
+def test_uninstall_enables_only_a_disabled_label(tmp_path, entry):
+    """A Stop leaves its label disabled: only that label gets `enable`, which leaves a permanent `enabled` override
+    entry, and the final check passes."""
+    home, root, _ = make_install(tmp_path)
+    disabled = f'disabled services = {{\n\t"other" => disabled\n\t{entry}\n}}\n'
+    code, launchctl, _ = run_uninstall(tmp_path, home, root, launchctl=FakeLaunchctl(disabled=disabled))
+    assert code == 0
+    label = entry.split('"')[1]
+    enables = [call for call in launchctl.calls if call[0] == "enable"]
+    assert enables == [["enable", f"gui/{os.getuid()}/{label}"]]
+
+
+@pytest.mark.parametrize("listed", ["", f'disabled services = {{\n\t"{LABEL}" => enabled\n\t"{MENU}" => false\n'
+                                        f'\t"{LABEL}x" => disabled\n}}\n'])
+def test_uninstall_does_not_enable_an_enabled_or_absent_label(tmp_path, listed):
+    """No Stop happened: no `enable`, so no override entry is left behind."""
+    home, root, _ = make_install(tmp_path)
+    code, launchctl, _ = run_uninstall(tmp_path, home, root, launchctl=FakeLaunchctl(disabled=listed))
+    assert code == 0
+    assert not [call for call in launchctl.calls if call[0] == "enable"]
 
 
 def test_uninstall_passes_with_an_enabled_entry(tmp_path):
@@ -437,11 +474,15 @@ cp {shlex.quote(str(pins_path))} "$project/../vision-bench/vbench/pins.toml"
         port = probe.getsockname()[1]
     base = {"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin", "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
             "LANG": "C"}
+    # The root's sockets must fit macOS's 103-byte limit, and pytest's tmp_path on macOS is too long for that, so the
+    # root goes in a short folder of its own, removed afterwards.
+    short = Path(os.path.realpath(tempfile.mkdtemp(prefix="vh-", dir="/tmp")))
 
     class Shell:
         def __init__(self):
             self.home, self.calls, self.weights, self.port = home, calls, weights, port
-            self.root = tmp_path / "root"
+            self.short = short
+            self.root = short / "root"
 
         def install(self, *args, env=None, weights=True):
             argv = ["--root", str(self.root), "--label", LABEL, "--menu-label", MENU, "--host", "127.0.0.1",
@@ -466,7 +507,8 @@ cp {shlex.quote(str(pins_path))} "$project/../vision-bench/vbench/pins.toml"
     def weights_dir():
         return weights
 
-    return Shell()
+    yield Shell()
+    shutil.rmtree(short)
 
 
 def snapshot(folder):
@@ -549,6 +591,23 @@ def test_install_refuses_an_existing_root(shell):
     assert shell.launchctl() == [] and not (shell.home / "Library").exists()
 
 
+@pytest.mark.parametrize("extra", [0, 1])
+def test_install_refuses_a_root_too_long_for_its_sockets(shell, extra):
+    """macOS socket paths hold at most 103 bytes. A root whose run/control.sock (the longer of the two sockets),
+    resolved as the front end builds it, is over that is refused before anything is created; one at 103 installs."""
+    resolved = os.path.realpath(shell.short)
+    name = "r" * (103 - len(f"{resolved}//run/control.sock".encode()) + extra)
+    shell.root = shell.short / name
+    assert len(f"{resolved}/{name}/run/control.sock".encode()) == 103 + extra
+    result = shell.install()
+    if extra:
+        assert result.returncode != 0
+        assert "--root" in result.stderr and "103" in result.stderr
+        assert not shell.root.exists() and shell.launchctl() == [] and not (shell.home / "Library").exists()
+    else:
+        assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize("args", [["--host", "0.0.0.0"], ["--host", "::"], ["--host", ""],
                                   ["--host", "::ffff:0.0.0.0"], ["--host", "::FFFF:0:0"], ["--host", "0::0"],
                                   ["--label", "bad label"], ["--label", "a/b"], ["--menu-label", "x;y"],
@@ -577,10 +636,10 @@ def test_uninstall_dry_run_then_yes(shell, tmp_path):
     assert shell.install().returncode == 0
     listed = shell.manifest_paths()
     calls_before = shell.launchctl()
-    before = snapshot(tmp_path)
+    before = snapshot(tmp_path), snapshot(shell.short)
     dry = shell.uninstall()
     assert dry.returncode == 0, dry.stderr
-    assert snapshot(tmp_path) == before and shell.launchctl() == calls_before
+    assert (snapshot(tmp_path), snapshot(shell.short)) == before and shell.launchctl() == calls_before
     removed = shell.uninstall("--yes")
     assert removed.returncode == 0, removed.stdout + removed.stderr
     assert not any(os.path.lexists(p) for p in listed)
@@ -588,7 +647,7 @@ def test_uninstall_dry_run_then_yes(shell, tmp_path):
     uid = os.getuid()
     calls = shell.launchctl()[len(calls_before):]
     for label in (LABEL, MENU):
-        assert f"bootout gui/{uid}/{label}" in calls and f"enable gui/{uid}/{label}" in calls
+        assert f"bootout gui/{uid}/{label}" in calls and f"enable gui/{uid}/{label}" not in calls
         assert f"print gui/{uid}/{label}" in calls
     assert f"print-disabled gui/{uid}" in calls
 

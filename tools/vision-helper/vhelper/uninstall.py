@@ -219,11 +219,13 @@ def main(argv=None, *, home=None, launchctl=launchctl_run, processes=ps_processe
         print("Dry run: nothing changed. Run again with --yes to uninstall.", file=out)
         return 0
 
+    listed = launchctl(["print-disabled", f"gui/{uid}"])
     for label in manifest.labels:
         launchctl(["bootout", f"gui/{uid}/{label}"])  # Not loaded is fine: the checks below decide.
-        # Clears a disabled entry left by Stop. It leaves an `enabled` override entry instead, which launchctl
-        # can't delete and which is harmless.
-        launchctl(["enable", f"gui/{uid}/{label}"])
+        # Clears a disabled entry left by Stop, and only then: `enable` leaves an `enabled` override entry instead,
+        # which launchctl can't delete (harmless). If the list can't be read, enable anyway (errs toward clearing).
+        if listed.returncode != 0 or _disabled(listed.stdout, label):
+            launchctl(["enable", f"gui/{uid}/{label}"])
     failures = []
     left = stop_processes(processes, kill, manifest.root, exclude, sleep)
     failures += [f"process {pid} still runs from the root" for pid, _ in left]

@@ -82,6 +82,12 @@ parent=$(cd -P -- "$parent" && pwd -P)
 root="${parent%/}/$name"
 home=$(cd -P -- "$HOME" && pwd -P)
 [[ "$root" != "$home" ]] || die "--root must not be HOME"
+# macOS socket paths hold at most 103 bytes (vbench.helper.prepare_socket refuses longer, and the front end would
+# crash-loop under launchd): both sockets, as the front end builds them from this resolved root, must fit.
+for sock in control.sock worker.sock; do
+  bytes=$(printf '%s' "$root/run/$sock" | wc -c)
+  (( bytes <= 103 )) || die "$root/run/$sock would be $((bytes)) bytes; macOS allows 103. Choose a shorter --root"
+done
 [[ ! -e "$root" && ! -L "$root" ]] || die "$root already exists; uninstall first or pick another root"
 manifest="$root/install-manifest.txt"
 agents="$home/Library/LaunchAgents"

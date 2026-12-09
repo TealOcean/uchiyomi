@@ -193,9 +193,11 @@ As in the assessment's D section, without Ray: one root
 (`~/Library/Application Support/uchiyomi-vision/`: code, uv environment, weights, run folder), logs in
 `~/Library/Logs/uchiyomi-vision/`, two plists in `~/Library/LaunchAgents/`; `install.sh` writes a manifest;
 `uninstall.sh` dry-runs by default, `--yes` boots out both agents, stops processes proven ours, removes every listed
-path, and checks nothing remains. After a Stop, uninstall's `launchctl enable` (which clears the `disabled` entry)
-leaves an `enabled` override entry per label in launchd's per-user database; launchctl can't delete one, and it is
-harmless (it only says the label may load). Weights are fetched with the kit's pinned fetch, or copied from a kept kit folder.
+path, and checks nothing remains. `install.sh` refuses a root whose `run/control.sock` or
+`run/worker.sock` path would be over macOS's 103-byte socket limit. After a Stop, uninstall runs `launchctl enable`
+(which clears the `disabled` entry) only for a label launchd lists as disabled; that leaves an `enabled` override entry
+for the label in launchd's per-user database; launchctl can't delete one, and it is harmless (it only says the label
+may load). Without a Stop, uninstall leaves no entry. Weights are fetched with the kit's pinned fetch, or copied from a kept kit folder.
 
 ### Logs
 

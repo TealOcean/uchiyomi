@@ -47,13 +47,14 @@ tools/vision-helper/uninstall.sh [--root DIR]          # dry run
 tools/vision-helper/uninstall.sh [--root DIR] --yes
 ```
 
-The root defaults to `~/Library/Application Support/uchiyomi-vision` and must not exist; the key is `VISION_KEY` from
+The root defaults to `~/Library/Application Support/uchiyomi-vision` and must not exist, and must be short enough
+that `<root>/run/control.sock` fits macOS's 103-byte socket path limit (`install.sh` refuses a longer one); the key is `VISION_KEY` from
 the environment when set, else a new one, printed once by `install.sh` and kept only in `helper.env`. Logs go to
 `~/Library/Logs/<label>/`. The uninstaller removes only manifest paths under the root, the install's own two plists
 (`~/Library/LaunchAgents/<label>.plist` and `<menu label>.plist`) and its log folder, and stops only processes running
 an executable from the root. After a Stop (which disables the agents), the uninstaller runs `launchctl enable` to
-clear that `disabled` entry; launchd then keeps an `enabled` override entry for each label, which launchctl can't
-delete and which is harmless. On Stop the front end refuses new pages and lets step-2 work already taken finish for up to
+clear that `disabled` entry, only for a label launchd lists as disabled; launchd then keeps an `enabled` override entry
+for that label, which launchctl can't delete and which is harmless. Without a Stop, no entry is left. On Stop the front end refuses new pages and lets step-2 work already taken finish for up to
 12 s (Stop's worst case is 26.1 s, inside the `ExitTimeOut` of 30 s its plist sets), so a page translated across a Stop keeps its patches.
 
 ## Tests
