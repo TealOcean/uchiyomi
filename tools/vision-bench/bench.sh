@@ -29,13 +29,14 @@ export HF_HUB_CACHE="$HF_HOME/hub"
 export HF_HUB_OFFLINE=1
 export TORCH_HOME="$VISION_BENCH_ROOT/torch"
 export TMPDIR="$VISION_BENCH_ROOT/tmp"
-export RAY_TMPDIR="$VISION_BENCH_ROOT/ray"
+export RAY_TMPDIR="/tmp/vbench-ray-$(python3 -B -c 'import os; print(os.getuid())')"
+export RAY_USAGE_STATS_ENABLED=0
 export XDG_CACHE_HOME="$VISION_BENCH_ROOT/cache"
 export PYTHONDONTWRITEBYTECODE=1
 # Refuse automatic interpreter installation outside the kit root.
 export UV_PYTHON_INSTALL_DIR="$VISION_BENCH_ROOT/python"
 export PYTHONPATH="$kit${PYTHONPATH:+:$PYTHONPATH}"
-mkdir -p -- "$UV_CACHE_DIR" "$HF_HOME" "$TORCH_HOME" "$TMPDIR" "$RAY_TMPDIR" "$XDG_CACHE_HOME"
+mkdir -p -- "$UV_CACHE_DIR" "$HF_HOME" "$TORCH_HOME" "$TMPDIR" "$XDG_CACHE_HOME"
 created_ray=0
 if [[ ! -e "$HOME/.ray" && ! -L "$HOME/.ray" ]]; then
   created_ray=1

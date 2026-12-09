@@ -20,7 +20,8 @@ def sandbox(tmp_path):
     home.mkdir()
     root.mkdir()
     (root / ".vision-bench-root").touch()
-    return home, root, dict(PATH=os.environ["PATH"], HOME=str(home), VISION_BENCH_ROOT=str(root))
+    return home, root, dict(PATH=os.environ["PATH"], HOME=str(home), VISION_BENCH_ROOT=str(root),
+                            RAY_TMPDIR=str(tmp_path / "sessions"))
 
 
 def run(env, *args):

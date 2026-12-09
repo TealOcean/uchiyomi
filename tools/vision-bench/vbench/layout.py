@@ -178,16 +178,10 @@ def _coreml_runner(path: Path, *, all_units: bool = False):
     return predict
 
 
-def run(model: Literal["onnx-coreml", "onnx-cpu", "torch-mps", "torch-mps-compiled", "torch-mps-compiled-fp16",
-                       "coreml-gpu-fp32", "coreml-gpu-fp16", "coreml-all-fp16"],
-        pages: list[Path], out: Path):
+def get_runner(model):
+    """Construct the shared per-page runner for benchmarks and Serve replicas."""
     if model not in BACKENDS:
         raise ValueError("unknown layout backend")
-    out = sets.private_output(out)
-    pages = [Path(p) for p in pages]
-    if len({p.name for p in pages}) != len(pages):
-        raise ValueError("page basenames must be unique")
-    start = time.perf_counter()
     is_torch = model.startswith("torch-mps")
     if model.startswith("coreml-"):
         from .coreml_export import package_path
@@ -201,6 +195,20 @@ def run(model: Literal["onnx-coreml", "onnx-cpu", "torch-mps", "torch-mps-compil
             runner = _torch_runner(path, compiled=True, fp16=model.endswith("-fp16"))
         else:
             runner = _torch_runner(path) if is_torch else _onnx_runner(path, model == "onnx-coreml")
+    return runner
+
+
+def run(model: Literal["onnx-coreml", "onnx-cpu", "torch-mps", "torch-mps-compiled", "torch-mps-compiled-fp16",
+                       "coreml-gpu-fp32", "coreml-gpu-fp16", "coreml-all-fp16"],
+        pages: list[Path], out: Path):
+    if model not in BACKENDS:
+        raise ValueError("unknown layout backend")
+    out = sets.private_output(out)
+    pages = [Path(p) for p in pages]
+    if len({p.name for p in pages}) != len(pages):
+        raise ValueError("page basenames must be unique")
+    start = time.perf_counter()
+    runner = get_runner(model)
     load_s = time.perf_counter() - start
     compile_s = getattr(runner, "compile_s", 0.)
     out.mkdir(parents=True, exist_ok=True)

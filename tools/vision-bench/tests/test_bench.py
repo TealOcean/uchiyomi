@@ -95,8 +95,10 @@ def test_wrapper_contains_artifacts_and_restores_ray(tmp_path, ray_existed):
     assert result.returncode == 7, result.stderr
     observed = json.loads((root / "observed.json").read_text())
     for key, suffix in {"UV_PROJECT_ENVIRONMENT": "venv", "UV_CACHE_DIR": "uv-cache", "HF_HOME": "hf",
-                        "TMPDIR": "tmp", "TORCH_HOME": "torch", "RAY_TMPDIR": "ray"}.items():
+                        "TMPDIR": "tmp", "TORCH_HOME": "torch"}.items():
         assert observed[key] == str(root / suffix)
+    assert observed["RAY_TMPDIR"] == f"/tmp/vbench-ray-{os.getuid()}"
+    assert not (root / "ray").exists()
     assert (home / ".ray").exists() is ray_existed
     if ray_existed:
         assert (home / ".ray/keep").exists()

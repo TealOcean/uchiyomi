@@ -23,11 +23,14 @@ never unpickle downloaded weights. No model repository code runs during fetch.
 
 `bench.sh` sets `UV_PROJECT_ENVIRONMENT` to `$VISION_BENCH_ROOT/venv` and
 `UV_CACHE_DIR` to `$VISION_BENCH_ROOT/uv-cache`. Hugging Face, Torch, XDG caches,
-temporary files, Python installations and Ray temp files are contained in the root.
+temporary files and Python installations are contained in the root.
+Ray session files live in `/tmp/vbench-ray-<uid>`, outside the kit root, because of
+the macOS socket-path limit; `cleanup.py` removes this private marked folder.
 It restores the prior existence of `$HOME/.ray` on exit, including a failing run.
 `$VISION_BENCH_ROOT/.ray-created` records ownership for interrupted-run cleanup.
-Future Ray runners must also pass `_temp_dir=$RAY_TMPDIR` and record every Ray/Serve
-TCP port they actually use in `$VISION_BENCH_ROOT/ports.txt` (one integer per line).
+Ray runners pass `_temp_dir=$RAY_TMPDIR` and record their TCP ports, one integer
+per line; cleanup reads both `$VISION_BENCH_ROOT/ports.txt` and `$RAY_TMPDIR/ports.txt`.
+The chain runs with Ray's dashboard and usage stats off and no Serve HTTP proxy; ports go in `$RAY_TMPDIR/ports.txt`.
 
 Remote reader runs require `BENCH_LLM_URL`, `BENCH_LLM_KEY` and
 `BENCH_LLM_MODEL`; there is no default endpoint. Inputs, crops, labels, sheets and

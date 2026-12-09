@@ -10,6 +10,11 @@ import subprocess
 import sys
 import time
 
+if __package__:
+    from .ray_temp import check_ray_temp, ray_temp_dir
+else:  # cleanup.sh runs this file directly after the uv environment is gone.
+    from ray_temp import check_ray_temp, ray_temp_dir
+
 
 def processes():
     result = subprocess.run(["ps", "-ww", "-axo", "pid=,ppid=,stat=,command="], capture_output=True, text=True, check=True)
@@ -60,14 +65,23 @@ def main():
     marker = root / ".vision-bench-root"
     if marker.is_symlink() or not marker.is_file():
         raise ValueError("refusing VISION_BENCH_ROOT without a regular .vision-bench-root marker in the root itself")
-    ports_file = root / "ports.txt"
-    ports = [int(line) for line in ports_file.read_text().splitlines() if line.strip()] if ports_file.exists() else []
+    temporary = ray_temp_dir()
+    check_ray_temp(temporary)  # Refuse an unowned second root before any actions.
+    ports = sorted({int(line) for ports_file in (root / "ports.txt", temporary / "ports.txt")
+                    if ports_file.exists() for line in ports_file.read_text().splitlines() if line.strip()})
     if any(not 1 <= port <= 65535 for port in ports):
         raise ValueError("invalid port in ports.txt")
     owns_ray = (root / ".ray-created").is_file()
-    targets = matching(root)  # A failed process inventory is fatal, never an empty list.
-    print(f"{'cleanup' if '--yes' in sys.argv else 'dry run'}: root={root}; processes={sorted(targets)}; ports={ports}; remove .ray={owns_ray}")
+    def matching_roots():
+        # A failed process inventory is fatal, never an empty list.
+        return matching(root) | matching(temporary)
+
+    targets = matching_roots()
+    print(f"{'cleanup' if '--yes' in sys.argv else 'dry run'}: root={root}; Ray temp={temporary}; processes={sorted(targets)}; ports={ports}; remove .ray={owns_ray}")
     if "--yes" not in sys.argv:
+        for port in ports:
+            if listening(port):
+                print(f"port {port} is still listening (verification only)")
         return
     for pid in targets:
         try:
@@ -75,36 +89,41 @@ def main():
         except ProcessLookupError:
             pass
     deadline = time.monotonic() + 10
-    while matching(root) and time.monotonic() < deadline:
+    while matching_roots() and time.monotonic() < deadline:
         time.sleep(0.1)
     # Re-inventory: don't kill a reused PID unless its command still matches.
-    for pid in matching(root):
+    for pid in matching_roots():
         try:
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
     deadline = time.monotonic() + 2
-    while matching(root) and time.monotonic() < deadline:
+    while matching_roots() and time.monotonic() < deadline:
         time.sleep(0.1)
-    if matching(root):
+    if matching_roots():
         raise RuntimeError("matching processes remain")
     if owns_ray and (home / ".ray").exists():
         shutil.rmtree(home / ".ray")
+    # Recheck immediately before removal; never create or claim this folder.
+    if check_ray_temp(temporary):
+        shutil.rmtree(temporary)
     if root.exists():
         shutil.rmtree(root)
     failures = []
-    if matching(root):
+    if matching_roots():
         failures.append("matching processes remain")
     for port in ports:
         if listening(port):
             failures.append(f"port {port} is still listening")
+    if os.path.lexists(temporary):
+        failures.append("Ray temp folder remains")
     if root.exists():
         failures.append("root still exists")
     if owns_ray and (home / ".ray").exists():
         failures.append("kit-created .ray remains")
     if failures:
         raise RuntimeError("; ".join(failures))
-    print("verified: no matching processes, no recorded listeners, root removed")
+    print("verified: no matching processes, no recorded listeners, root and Ray temp removed")
 
 
 if __name__ == "__main__":

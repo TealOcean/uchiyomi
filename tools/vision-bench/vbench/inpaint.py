@@ -89,6 +89,24 @@ def _window(row, box, mask):
             min(right, int(x.max()) + 1 + 256), min(bottom, int(y.max()) + 1 + 256))
 
 
+def clean_window(source, local_mask, get_lama):
+    """Choose the fill and retain only masked pixels; load LaMa only if needed."""
+    selected = tier(source, local_mask)
+    try:
+        if selected == 'flat':
+            cleaned = np.broadcast_to(np.median(source[_ring(local_mask)], axis=0), source.shape)
+        elif selected == 'gradient':
+            import cv2
+            cleaned = cv2.inpaint(source, local_mask.astype(np.uint8) * 255, 3, cv2.INPAINT_TELEA)
+        else:
+            cleaned = get_lama()(source, local_mask)
+        return selected, np.where(local_mask[..., None], cleaned, source).astype(np.uint8)
+    except Exception as error:
+        # Preserve run's original failed-crop row without repeating tier analysis.
+        error._vbench_clean_tier = selected
+        raise
+
+
 def run(crops, rows, pages_dir, renders_dir, out, limit=None):
     """Keep a row for every crop, including skipped and failed crops, plus one peak."""
     out = sets.private_output(out)
@@ -112,6 +130,13 @@ def run(crops, rows, pages_dir, renders_dir, out, limit=None):
     temporary = sets._inside(out, 'inpaint.jsonl.tmp')
     target = sets._inside(out, 'inpaint.jsonl')
     lama_runner = None
+
+    def get_lama():
+        nonlocal lama_runner
+        if lama_runner is None:
+            lama_runner = lama.load()
+        return lama_runner
+
     with temporary.open('w') as stream:
         with _Peak() as peak:
             for crop in crops:
@@ -138,17 +163,7 @@ def run(crops, rows, pages_dir, renders_dir, out, limit=None):
                                     raise ValueError('render dimensions differ from source page')
                                 rendered = np.array(im.convert('RGB'))[y0:y1, x0:x1]
                             start = time.perf_counter()
-                            result['tier'] = tier(source, local_mask)
-                            if result['tier'] == 'flat':
-                                cleaned = np.broadcast_to(np.median(source[_ring(local_mask)], axis=0), source.shape)
-                            elif result['tier'] == 'gradient':
-                                import cv2
-                                cleaned = cv2.inpaint(source, local_mask.astype(np.uint8) * 255, 3, cv2.INPAINT_TELEA)
-                            else:
-                                if lama_runner is None:
-                                    lama_runner = lama.load()
-                                cleaned = lama_runner(source, local_mask)
-                            cleaned = np.where(local_mask[..., None], cleaned, source).astype(np.uint8)
+                            result['tier'], cleaned = clean_window(source, local_mask, get_lama)
                             result['ms'] = (time.perf_counter() - start) * 1000
                             start = None
                             clean_path = sets._inside(out, f'clean/{crop.id}.png')
@@ -159,6 +174,7 @@ def run(crops, rows, pages_dir, renders_dir, out, limit=None):
                             Image.fromarray(np.concatenate((source, rendered, cleaned), axis=1)).save(sheet_path)
                 except Exception as error:
                     result['error'] = type(error).__name__
+                    result['tier'] = getattr(error, '_vbench_clean_tier', result['tier'])
                     if start is not None:
                         result['ms'] = (time.perf_counter() - start) * 1000
                 peak.sample()
