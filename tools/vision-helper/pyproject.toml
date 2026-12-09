@@ -1,0 +1,20 @@
+[project]
+name = "vision-helper"
+version = "0.1.0"
+requires-python = "==3.14.*"
+# pyobjc-framework-Cocoa (menu bar app, Task 5) is added when a release at least 7 days old is locked.
+dependencies = ["vision-bench[models]"]
+
+[tool.uv.sources]
+vision-bench = { path = "../vision-bench" }
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.uv]
+no-build = true
+prerelease-package = { coremltools = "allow" }
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
