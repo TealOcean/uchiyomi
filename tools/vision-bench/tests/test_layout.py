@@ -54,7 +54,10 @@ def test_run_verified_onnx_preserves_empty_pages(tmp_path, monkeypatch, backend,
             assert Path(path) == tmp_path / "verified/model.onnx"
             assert kwargs["providers"][0] == provider
             if backend == "onnx-coreml":
-                assert Path(kwargs["provider_options"][0]["ModelCacheDirectory"]).is_relative_to(tmp_path)
+                options = kwargs["provider_options"][0]
+                assert Path(options.pop("ModelCacheDirectory")).is_relative_to(tmp_path)
+                # The assessment's 4.7 GB peak depended on these; the default format peaked at 48.7 GB.
+                assert options == {"ModelFormat": "MLProgram", "MLComputeUnits": "ALL"}
         def get_inputs(self):
             return [SimpleNamespace(name="input")]
         def run(self, outputs, inputs):

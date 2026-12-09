@@ -72,7 +72,8 @@ def _onnx_runner(path: Path, coreml: bool):
     if coreml:
         cache = fetch.bench_root() / "coreml-cache"
         cache.mkdir(parents=True, exist_ok=True)
-        options = [dict(ModelCacheDirectory=str(cache))]
+        # MLProgram, as the assessment measured (4.7 GB peak); the default NeuralNetwork format peaked at 48.7 GB.
+        options = [dict(ModelFormat="MLProgram", MLComputeUnits="ALL", ModelCacheDirectory=str(cache))]
     session = ort.InferenceSession(str(path / "model.onnx"), providers=[provider], provider_options=options)
     input_name = session.get_inputs()[0].name
     return lambda tensor: session.run(["dets", "labels", "masks"], {input_name: tensor})
