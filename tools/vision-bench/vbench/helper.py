@@ -53,21 +53,28 @@ def _identity(info):
     return info.st_dev, info.st_ino
 
 
-def prepare_socket(path):
-    """Refuse unsafe/live entries. Only an owned, connection-refused socket is stale."""
+def prepare_socket(path, expected=None):
+    """Refuse unsafe/live entries. Only an owned, connection-refused socket is stale.
+
+    `expected` is the only path accepted; by default the bench's VISION_BENCH_ROOT/run/helper.sock.
+    """
     path = Path(path)
     length = len(os.fsencode(path))
     if length > 103:
         raise ValueError(f'helper socket path is {length} bytes; maximum is 103')
-    if path != socket_path():
-        raise ValueError('socket must be VISION_BENCH_ROOT/run/helper.sock')
+    if expected is None:
+        if path != socket_path():
+            raise ValueError('socket must be VISION_BENCH_ROOT/run/helper.sock')
+    elif path != Path(expected):
+        raise ValueError(f'socket must be {Path(expected).name} at its expected path')
+    name = path.name
     ensure_run(path.parent)
     try:
         info = path.lstat()
     except FileNotFoundError:
         return
     if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
-        raise ValueError('refusing helper.sock: must be a socket owned by this uid')
+        raise ValueError(f'refusing {name}: must be a socket owned by this uid')
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
         probe.settimeout(1)
         try:
@@ -77,10 +84,10 @@ def prepare_socket(path):
             current = path.lstat()
             if (_identity(current) != _identity(info) or not stat.S_ISSOCK(current.st_mode)
                     or current.st_uid != os.getuid()):
-                raise ValueError('refusing helper.sock: changed during stale check')
+                raise ValueError(f'refusing {name}: changed during stale check')
             path.unlink()
             return
-    raise ValueError('refusing helper.sock: a live helper is listening')
+    raise ValueError(f'refusing {name}: a live helper is listening')
 
 
 def peer_uid(connection):
