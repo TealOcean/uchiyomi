@@ -57,6 +57,9 @@ def main():
     home = Path.home().resolve()
     if root == Path(root.anchor) or root == home or root in home.parents:
         raise ValueError("refusing unsafe VISION_BENCH_ROOT")
+    marker = root / ".vision-bench-root"
+    if marker.is_symlink() or not marker.is_file():
+        raise ValueError("refusing VISION_BENCH_ROOT without a regular .vision-bench-root marker in the root itself")
     ports_file = root / "ports.txt"
     ports = [int(line) for line in ports_file.read_text().splitlines() if line.strip()] if ports_file.exists() else []
     if any(not 1 <= port <= 65535 for port in ports):

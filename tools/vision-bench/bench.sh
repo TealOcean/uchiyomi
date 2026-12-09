@@ -11,10 +11,15 @@ import os, pathlib
 p = pathlib.Path(os.environ["VISION_BENCH_ROOT"]).expanduser().resolve()
 if p == pathlib.Path(p.anchor) or p == pathlib.Path.home().resolve():
     raise ValueError("VISION_BENCH_ROOT must be a dedicated directory")
+p.mkdir(parents=True, exist_ok=True)
+marker = p / ".vision-bench-root"
+if marker.is_symlink() or (not marker.is_file() and any(p.iterdir())):
+    raise ValueError("VISION_BENCH_ROOT must have a regular .vision-bench-root marker or be empty")
+if not marker.is_file():
+    marker.touch(exist_ok=False)
 print(p)
 ')
 export VISION_BENCH_ROOT
-mkdir -p -- "$VISION_BENCH_ROOT"
 VISION_BENCH_ROOT=$(cd -P -- "$VISION_BENCH_ROOT" && pwd -P)
 export VISION_BENCH_ROOT
 export UV_PROJECT_ENVIRONMENT="$VISION_BENCH_ROOT/venv"

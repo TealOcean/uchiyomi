@@ -93,7 +93,11 @@ Pins (revisions are resolved to commit hashes by `fetch.py --resolve` once, then
   whose command line contains `VISION_BENCH_ROOT` (SIGTERM, 10 s, then SIGKILL; never by name alone), (2) deletes
   `VISION_BENCH_ROOT`, and `~/.ray` only if the run marker in the root says a kit run created it, (3) checks and
   reports failure if any check fails: no such process, nothing listening on the Ray or Serve ports the kit used,
-  the root gone. It refuses an unset or empty `VISION_BENCH_ROOT`, `/`, or `$HOME` itself.
+  the root gone. It refuses an unset or empty `VISION_BENCH_ROOT`, `/`, or `$HOME` itself. Always run it without
+  `--yes` first and read the process list and paths it prints; only then run `--yes`. Both modes refuse to kill or
+  delete anything unless `.vision-bench-root` is a regular file (not a symlink) in the root itself. `bench.sh`
+  writes that marker when it creates the root or adopts an existing empty directory; it refuses an existing
+  nonempty unmarked directory, naming `VISION_BENCH_ROOT`.
 
 - [ ] **Step 1: Write the failing tests**: `test_verify_accepts_matching_hash` (a temp file and its real hash),
   `test_verify_rejects_changed_file` (`PinMismatch` names the file and both hashes),

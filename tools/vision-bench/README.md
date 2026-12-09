@@ -6,6 +6,9 @@ and Japanese exact/CER metrics. It does not run models or include JMangaBench.
 The base environment and tests never import model runtimes.
 
 Set `VISION_BENCH_ROOT` to a dedicated absolute directory outside the checkout.
+`bench.sh` writes `$VISION_BENCH_ROOT/.vision-bench-root` when creating the root
+or adopting an existing empty directory. It refuses an existing nonempty directory
+without a regular marker, naming `VISION_BENCH_ROOT`; symlinked markers are refused.
 Run scripts from any directory:
 
 ```sh
@@ -85,7 +88,10 @@ tools/vision-bench/cleanup.sh
 tools/vision-bench/cleanup.sh --yes
 ```
 
-Cleanup defaults to dry run. `--yes` matches the full physical root path in command
+Cleanup defaults to dry run. Always run it without `--yes` first and read the process list and paths it prints; only then run `--yes`.
+Both modes refuse to kill or delete anything unless `.vision-bench-root` is a
+regular file (not a symlink) in the root itself; refusal exits non-zero.
+`--yes` matches the full physical root path in command
 lines, sends TERM, waits up to 10 seconds and escalates remaining matches to KILL.
 It removes the root and only a kit-owned `.ray`, then checks processes, recorded
 TCP listeners and root removal. An unavailable process inventory or failed check
