@@ -10,7 +10,6 @@ It errs toward killing: a live process whose footprint can't be read counts as o
 (ps exits non-zero, a line doesn't parse), if the watchdog is interrupted (SIGINT, SIGTERM, SIGHUP), or if anything is left in the group after the child exits, it kills the group and the
 PIDs of the last good sample, says why, and exits non-zero. Exit 137 means it killed over the cap.
 """
-import ctypes
 import os
 import signal
 import subprocess
@@ -18,23 +17,7 @@ import sys
 import time
 
 PS = os.environ.get("WATCHDOG_PS", "ps")  # overridable only so a test can make ps fail
-FAIL_READ = os.environ.get("WATCHDOG_FAIL_FOOTPRINT") == "1"  # test hook: every footprint read fails
-_libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
-_FOOTPRINT_OFFSET = 16 + 7 * 8  # rusage_info_v0: uuid[16], then uint64 fields; ri_phys_footprint is the 8th
-
-
-def footprint(pid):
-    """Physical footprint in bytes; 0 for a process that has gone; infinity if a live process can't be read."""
-    buffer = ctypes.create_string_buffer(512)
-    if not FAIL_READ and _libproc.proc_pid_rusage(pid, 0, buffer) == 0:
-        return int.from_bytes(buffer.raw[_FOOTPRINT_OFFSET:_FOOTPRINT_OFFSET + 8], "little")
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return 0
-    except PermissionError:
-        pass
-    return float("inf")
+from vbench.footprint import footprint
 
 
 def tree(child_pid):

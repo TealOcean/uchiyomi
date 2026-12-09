@@ -2,7 +2,7 @@
 
 Python 3.14 and uv utilities for the translated-page benchmark. This first slice
 provides verified model manifests, fetch/cleanup commands, private reading sets,
-Japanese exact/CER metrics, layout runners and layout scoring.
+Japanese exact/CER metrics, layout runners, layout scoring and reading adapters.
 The base environment and tests never import model runtimes.
 
 Set `VISION_BENCH_ROOT` to a dedicated absolute directory outside the checkout.
@@ -29,7 +29,7 @@ It restores the prior existence of `$HOME/.ray` on exit, including a failing run
 Future Ray runners must also pass `_temp_dir=$RAY_TMPDIR` and record every Ray/Serve
 TCP port they actually use in `$VISION_BENCH_ROOT/ports.txt` (one integer per line).
 
-Future remote reader runs require `BENCH_LLM_URL`, `BENCH_LLM_KEY` and
+Remote reader runs require `BENCH_LLM_URL`, `BENCH_LLM_KEY` and
 `BENCH_LLM_MODEL`; there is no default endpoint. Inputs, crops, labels, sheets and
 results stay outside the public repository. Result IDs must be repo-free IDs;
 never publish page images, private endpoints, credentials or machine paths.
@@ -225,3 +225,42 @@ coverage >= .5; the best qualifying match ranks by IoU, then coverage, then scor
 bubble masks independently of text detection. Empty detections keep false rows.
 The reading-set builder omits noise; callers evaluating false finds must construct
 noise `Crop` records from their original candidate annotations.
+
+## Reader runs
+
+The controller runs `bench.sh read <reader> <set-dir> <out> [--batch N] [--limit N]
+[--sets f,jmb-handwritten,jmb-stylized]`. `f` selects the F set; explicit `f-bj1`
+also works. Filtering precedes the limit. Output is `read-<reader>.jsonl` under
+the private root, outside the checkout. Crop rows retain IDs, set, kind, style,
+prediction, error type and normalized exact/CER; no exception details are saved.
+A failed batch is retried individually. Tiny crops (a side <= 3 pixels) retain
+empty rows; unreadable images retain error rows. Count errors separately when
+aggregating reading quality.
+
+Readers are `paddle` (CPU ONNX, batch 6), `mocr-ar` (MPS, batch 32, its original
+preprocessing), `baberu` (CoreML ONNX, one crop), `hayai` (MPS recognizer, batch 32),
+and `qwen` (one crop per request). All local files pass `fetch.model_dir` verification.
+Each runtime loads only in `load()`. Read the pinned model Python before running
+it; imports use explicit file paths, HF stays offline, Hayai compilation is off,
+and its vision config comes from the separate verified `siglip2-config` pin.
+Hayai's upstream loader sanitizes some tensors and uses non-strict state loading;
+the adapter preserves that behavior. No YOLO detector is loaded.
+
+The summary records load plus warm-up time, batched milliseconds per crop using
+the reader's batch size (or `--batch` override), and single-call milliseconds for
+the fixed first 32 input crops. The first call is warm-up and is excluded from
+both inference timers; manga-ocr-ar warms eight crops. Timings exclude image
+decoding and JSON writing. Tiny/unreadable crops are excluded from timing
+denominators; no timed crops gives null timing. `peak_gb` is the process lifetime
+peak physical footprint in GiB from macOS `proc_pid_rusage`, including Metal/CoreML
+allocations and load/warm-up, through the same reader as the watchdog.
+
+Qwen requires all three `BENCH_LLM_*` settings above, uses a PNG data URL with
+temperature zero and thinking disabled, and has a per-request timeout from
+`BENCH_LLM_TIMEOUT_S` (default 60 seconds). Keys are never included in output.
+Baberu requires `ModelFormat=MLProgram` and defaults `BENCH_COREML_UNITS` to `ALL`;
+its model cache stays in the root's `coreml-cache`. Its pinned card leaves the
+preprocessing and ONNX interface underspecified. The adapter marks these
+assumptions `UNVERIFIED`; qualify them against the verified files before treating
+its results as comparable. Unit tests use synthetic ONNX interfaces and fake
+model Python files; they provide no real-model accuracy or latency evidence.

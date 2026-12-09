@@ -61,6 +61,14 @@ source_revision = "main"
 "lama-manga.safetensors" = "a790515e9da839b8d89af7d565ceb110d908b7d6fbdb991f2acb2ec7d9b08bdb"
 "config.json" = "410981bebc8a19fc3665a4c7fa4d3feff1dd78e2bc0cb315dd6432fb51e39076"
 
+# Apache-2.0; local vision config prevents Hayai's implicit Hub config lookup.
+[pins."siglip2-config"]
+repo = "google/siglip2-base-patch16-naflex"
+revision = "b53b807d3a2d5e2b3911292f2d69e5341cdc064c"
+source_revision = "main"
+[pins."siglip2-config".files]
+"config.json" = "c0b8c2e7f0527b0bea1b1d9abe0381c0f294352df92439c54590b8420e539118"
+
 [pins."paddle-pack"]
 repo = "https://github.com/AngeloSha/uchiyomi"
 revision = "translate-v1"

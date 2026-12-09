@@ -41,7 +41,7 @@ def test_model_dir_requires_root(monkeypatch):
 def test_pins_file_names_no_private_host():
     path = Path(__file__).parents[1] / "vbench/pins.toml"
     pins = load_pins(path)
-    assert set(pins) == {"layout-onnx", "layout-torch", "mocr-ar", "baberu", "hayai", "lama", "paddle-pack", "jmangabench"}
+    assert set(pins) == {"layout-onnx", "layout-torch", "mocr-ar", "baberu", "hayai", "lama", "paddle-pack", "jmangabench", "siglip2-config"}
     import re
     for url in re.findall(r"https?://[^\s\"']+", path.read_text()):
         assert urlparse(url).hostname in {"huggingface.co", "github.com"}
