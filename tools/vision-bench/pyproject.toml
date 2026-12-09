@@ -5,6 +5,7 @@ requires-python = "==3.14.*"
 dependencies = ["pillow", "huggingface_hub", "numpy"]
 
 [project.optional-dependencies]
+coreml = ["coremltools==9.1.dev1"]
 models = ["onnxruntime==1.32.0", "torch==2.15.0", "transformers", "ray[serve]==2.61.0", "rfdetr==1.13.1"]
 
 [dependency-groups]
@@ -12,6 +13,7 @@ dev = ["pytest"]
 
 [tool.uv]
 no-build = true
+prerelease-package = { coremltools = "allow" }
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

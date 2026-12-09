@@ -14,13 +14,15 @@ import pytest
 def test_import_does_not_import_model_runtimes(monkeypatch):
     original = builtins.__import__
     def guarded(name, *args, **kwargs):
-        if name.split('.')[0] in {"torch", "onnxruntime", "rfdetr", "safetensors"}:
+        if name.split('.')[0] in {"torch", "onnxruntime", "rfdetr", "safetensors", "coremltools"}:
             pytest.fail(f"base import attempted {name}")
         return original(name, *args, **kwargs)
     monkeypatch.setattr(builtins, "__import__", guarded)
     sys.modules.pop("vbench.layout", None)
     from vbench import layout
+    from vbench import coreml_export
     assert callable(layout.run)
+    assert callable(coreml_export.export)
 
 
 def test_preprocessing_white_pad_and_page_coordinates():
@@ -122,7 +124,7 @@ def torch_runtime(tmp_path, monkeypatch):
     position = "backbone.0.encoder.encoder.embeddings.position_embeddings"
     state = {position: SimpleNamespace(shape=(1, 4097, 384)), "class_embed.weight": object()}
     observed = SimpleNamespace(state=state, loads=0, compiled=[], inputs=[], eager_calls=0,
-                               now=0., output_dtype=np.float32, loaded=False)
+                               now=0., output_dtype=np.float32, loaded=False, exports=[])
 
     class Tensor:
         def __init__(self, array):
@@ -176,6 +178,12 @@ def torch_runtime(tmp_path, monkeypatch):
             observed.output_dtype = kwargs["dtype"]
             observed.now += 7
             return SimpleNamespace(_prediction_context=lambda: SimpleNamespace(run=outputs))
+        def export(self, **kwargs):
+            assert observed.loaded, "export must use strictly loaded weights"
+            observed.exports.append(kwargs)
+            package = Path(kwargs["output_dir"]) / (kwargs["output_name"] + ".mlpackage")
+            package.mkdir(parents=True)
+            return package
 
     def load_file(path, device):
         assert Path(path) == tmp_path / "model.safetensors" and device == "cpu"
@@ -286,3 +294,53 @@ def test_run_torch_backends_include_compile_in_load_only(tmp_path, monkeypatch, 
     assert row["infer_s"] == infer_s
     assert row["regions"] == [] and row["page"] == "page.png"
     assert bool(torch_runtime.compiled) == (compile_s > 0)
+
+
+def test_coreml_export_shares_strict_offline_loader_and_records_both_precisions(tmp_path, monkeypatch, torch_runtime):
+    from vbench import coreml_export, layout, sets
+    monkeypatch.setenv("VISION_BENCH_ROOT", str(tmp_path))
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setattr(sets, "REPO_ROOT", tmp_path / "repo")
+    def model_dir(name):
+        assert name == "layout-torch"
+        return tmp_path
+    monkeypatch.setattr(layout.fetch, "model_dir", model_dir)
+    monkeypatch.setattr(metadata, "version", lambda name: {
+        "rfdetr": "1.13.1", "torch": "2.15.0", "coremltools": "9.1.dev1"}[name])
+    packages = coreml_export.export()
+    assert [p.name for p in packages] == ["layout-fp32.mlpackage", "layout-fp16.mlpackage"]
+    assert torch_runtime.loads == 1 and torch_runtime.eager_calls == 0 and not torch_runtime.compiled
+    assert len(torch_runtime.exports) == 2
+    for package, precision, settings in zip(packages, ["float32", "float16"], torch_runtime.exports):
+        assert settings == dict(format="coreml", output_dir=str(tmp_path / "models/coreml"),
+                                output_name=package.stem, shape=(1920, 1920), batch_size=1,
+                                dynamic_batch=False, coreml_precision=precision, coreml_neural_engine=False)
+        record = json.loads(package.with_suffix(".json").read_text())
+        assert record["versions"] == dict(rfdetr="1.13.1", torch="2.15.0", coremltools="9.1.dev1")
+        assert record["settings"] == {**settings, "shape": [1920, 1920]}
+    assert __import__("os").environ["HF_HUB_OFFLINE"] == "1"
+
+
+@pytest.mark.parametrize("broken_key", ["missing", "unexpected"])
+def test_coreml_export_refuses_strict_key_mismatch(tmp_path, monkeypatch, torch_runtime, broken_key):
+    from vbench import coreml_export, layout, sets
+    monkeypatch.setenv("VISION_BENCH_ROOT", str(tmp_path))
+    monkeypatch.setattr(sets, "REPO_ROOT", tmp_path / "repo")
+    monkeypatch.setattr(layout.fetch, "model_dir", lambda name: tmp_path)
+    if broken_key == "missing":
+        del torch_runtime.state["class_embed.weight"]
+    else:
+        torch_runtime.state["renamed.weight"] = object()
+    with pytest.raises(RuntimeError, match="strict state mismatch"):
+        coreml_export.export()
+    assert not torch_runtime.exports
+
+
+def test_coreml_export_refuses_existing_package_before_model_load(tmp_path, monkeypatch, torch_runtime):
+    from vbench import coreml_export, sets
+    monkeypatch.setenv("VISION_BENCH_ROOT", str(tmp_path))
+    monkeypatch.setattr(sets, "REPO_ROOT", tmp_path / "repo")
+    (tmp_path / "models/coreml/layout-fp16.mlpackage").mkdir(parents=True)
+    with pytest.raises(FileExistsError):
+        coreml_export.export()
+    assert torch_runtime.loads == 0 and not torch_runtime.exports

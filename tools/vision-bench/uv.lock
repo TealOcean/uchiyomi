@@ -2,6 +2,11 @@ version = 1
 revision = 5
 requires-python = "==3.14.*"
 
+[options]
+
+[options.prerelease-package]
+coremltools = "allow"
+
 [[package]]
 name = "aiohappyeyeballs"
 version = "2.7.1"
@@ -158,6 +163,19 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/7e/3a/183b4f96a604a8544180e256d16f9a6c0534d6b7db22dc22fb0842aa96fc/av-19.0.2-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:8596fad2017d380708de35ddf9d34f808b8488c912cdc3f361691d866d9dc32d", size = 39475989, upload-time = "2026-10-21T03:45:20.658Z" },
     { url = "https://files.pythonhosted.org/packages/22/6e/84b65c58171a6d75a5d129a9cf856ca730843f8c476f08033e7f9d4a1af6/av-19.0.2-cp314-cp314t-win_amd64.whl", hash = "sha256:9db27c2248112a8eed3edd3ca83cf4405f52a402cda2eb1956035e646e6b99c6", size = 29064804, upload-time = "2026-10-21T03:45:24.24Z" },
     { url = "https://files.pythonhosted.org/packages/60/4e/d96cc9fff457069c52754f63151a0340cb4886330d58e09061f203696b60/av-19.0.2-cp314-cp314t-win_arm64.whl", hash = "sha256:0e425d631510ca21e47c58f3837a9dceae0453c24e926408c8a12b95239cbbd6", size = 21916888, upload-time = "2026-10-21T03:45:27.298Z" },
+]
+
+[[package]]
+name = "cattrs"
+version = "26.2.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "attrs" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/23/75/e72b839c3dc869c990b4842f3dba730bdcdf5215f68fc7955edf849a1792/cattrs-26.2.1.tar.gz", hash = "sha256:679132bfdc225c5ee40c024fc42519954767c387f950dc6751946c586bccdc6d", size = 525617, upload-time = "2026-09-26T20:53:21.114Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e8/cf/22794a399d99480486120e26e879ef008e21f5e85274c2ed591d568bb326/cattrs-26.2.1-py3-none-any.whl", hash = "sha256:a12aaa3453dc8f633a815293179f08b7421ed18d2575c459c3c736f840beac24", size = 74843, upload-time = "2026-09-26T20:53:19.767Z" },
 ]
 
 [[package]]
@@ -328,6 +346,27 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/6d/0c/4ee66759f00d6a5d6909782f14f441d639fa18a4a43142e334351efc47f8/contourpy-1.4.0-cp314-cp314t-win32.whl", hash = "sha256:912c6afaa106e2f74ba22b30416b77ef7eb94e3bdc5a4df51ab147845dba9b6d", size = 371982, upload-time = "2026-09-11T19:04:06.233Z" },
     { url = "https://files.pythonhosted.org/packages/e6/ac/b3e5324138c3e3741f526663f4f265f4f69dfdf26415a39428940864a5f6/contourpy-1.4.0-cp314-cp314t-win_amd64.whl", hash = "sha256:ef9440f6f8506246269a82734f5ff9e2e4c5e775b3996fc883cc491c5257eca6", size = 262907, upload-time = "2026-09-11T19:04:07.882Z" },
     { url = "https://files.pythonhosted.org/packages/19/37/c9aa45e47819dc15a38fc5c81a2fb987fde55e9d3b991fbde514e3b6b5f5/contourpy-1.4.0-cp314-cp314t-win_arm64.whl", hash = "sha256:fc9feef8f1f001c5b87decadc67c4a5d1eebb62ca39c4763d1237ff62cf2b707", size = 587071, upload-time = "2026-09-11T19:04:09.898Z" },
+]
+
+[[package]]
+name = "coremltools"
+version = "9.1.dev1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "attrs" },
+    { name = "cattrs" },
+    { name = "numpy" },
+    { name = "packaging" },
+    { name = "protobuf" },
+    { name = "pyaml" },
+    { name = "sympy" },
+    { name = "tqdm" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/b8/39/8ed1f8b59a21d5fe82aae7f7fbeee97e28a681951c19bd6a4f54c66bf854/coremltools-9.1.dev1.tar.gz", hash = "sha256:9fdd43cafada77a827b4abc8317affcef623c2031fe17ba28667895beccdba2b", size = 1693212, upload-time = "2026-08-03T18:24:24.926Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/1c/14/5822682fe1fbf4d24db31644cc2d9ada97fbc6afc6409d2cb7cf02a86dc8/coremltools-9.1.dev1-cp314-none-macosx_10_15_x86_64.whl", hash = "sha256:717589313f327adc4bef85455b09b7823c23d36d9670cb215b5df21e3f1a4cb9", size = 2834343, upload-time = "2026-08-03T18:21:10.521Z" },
+    { url = "https://files.pythonhosted.org/packages/9d/51/1329da034bf9507e25ff293759950048ade35bb1a48b1a1a59db57506d8d/coremltools-9.1.dev1-cp314-none-macosx_11_0_arm64.whl", hash = "sha256:a40c58488e1388ecad9aa1c868a97cf6d9bc4a57af32b4a808aa9067ae9abb0d", size = 2806587, upload-time = "2026-08-03T18:21:28.155Z" },
+    { url = "https://files.pythonhosted.org/packages/e2/0f/2f04259d047dff29edbaee9c324e63cea0746402b3c06fd2b52ea92e4cbd/coremltools-9.1.dev1-cp314-none-manylinux1_x86_64.whl", hash = "sha256:3b06fcabe748089d92a367822cb25b16ce180e88e295be5c452be84ef59f0abf", size = 2357038, upload-time = "2026-08-03T18:21:45.351Z" },
 ]
 
 [[package]]
@@ -1651,6 +1690,18 @@ wheels = [
 ]
 
 [[package]]
+name = "pyaml"
+version = "26.7.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pyyaml" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/15/6a/acfdf17de0d6947b419da8696e02b781b18de2cf49e0472298b50e1f0711/pyaml-26.7.0.tar.gz", hash = "sha256:11cda3a796efc6dbce0d56836be56cfd26289dad07bcd78e9904086729929c93", size = 30669, upload-time = "2026-07-04T00:34:38.532Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a6/26/3f05f9e3692853dff663913d5d62fb8df3f5640c8d70b06588c0b51ed953/pyaml-26.7.0-py3-none-any.whl", hash = "sha256:cfa382780c43ae660669b87d394d550a41856ef175f5749f51f753e12d7077ac", size = 27226, upload-time = "2026-07-04T00:34:37.198Z" },
+]
+
+[[package]]
 name = "pyasn1"
 version = "0.6.5"
 source = { registry = "https://pypi.org/simple" }
@@ -2441,6 +2492,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+coreml = [
+    { name = "coremltools" },
+]
 models = [
     { name = "onnxruntime" },
     { name = "ray", extra = ["serve"] },
@@ -2456,6 +2510,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "coremltools", marker = "extra == 'coreml'", specifier = "==9.1.dev1" },
     { name = "huggingface-hub" },
     { name = "numpy" },
     { name = "onnxruntime", marker = "extra == 'models'", specifier = "==1.32.0" },
@@ -2465,7 +2520,7 @@ requires-dist = [
     { name = "torch", marker = "extra == 'models'", specifier = "==2.15.0" },
     { name = "transformers", marker = "extra == 'models'" },
 ]
-provides-extras = ["models"]
+provides-extras = ["coreml", "models"]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest" }]

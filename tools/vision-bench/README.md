@@ -142,11 +142,15 @@ tools/vision-bench/bench.sh layout onnx-cpu "$PAGES_DIR" "$VISION_BENCH_ROOT/res
 tools/vision-bench/bench.sh layout torch-mps "$PAGES_DIR" "$VISION_BENCH_ROOT/results"
 tools/vision-bench/bench.sh layout torch-mps-compiled "$PAGES_DIR" "$VISION_BENCH_ROOT/results"
 tools/vision-bench/bench.sh layout torch-mps-compiled-fp16 "$PAGES_DIR" "$VISION_BENCH_ROOT/results"
+tools/vision-bench/bench.sh coreml_export
+tools/vision-bench/bench.sh layout coreml-gpu-fp32 "$PAGES_DIR" "$VISION_BENCH_ROOT/results"
+tools/vision-bench/bench.sh layout coreml-gpu-fp16 "$PAGES_DIR" "$VISION_BENCH_ROOT/results"
+tools/vision-bench/bench.sh layout coreml-all-fp16 "$PAGES_DIR" "$VISION_BENCH_ROOT/results"
 tools/vision-bench/bench.sh layout_eval "$VISION_BENCH_ROOT/results/layout-onnx-coreml.jsonl" --groups "$HARNESS_LOGS" --crops "$VISION_BENCH_ROOT/sets/f" --out "$VISION_BENCH_ROOT/results/layout-eval.json"
 ```
 
 All benchmark modules receive `HF_HUB_OFFLINE=1`; the explicit `fetch` command
-receives `0` so the controller can populate the verified files first. Runners call
+receives `0` so the controller can populate the verified files first. ONNX/Torch runners call
 `fetch.model_dir` before loading. CoreML compiled models stay under
 `$VISION_BENCH_ROOT/coreml-cache`; a missing requested execution provider fails.
 Torch requires RF-DETR **1.13.1**; the checkpoint records **1.7.0** as its training
@@ -159,6 +163,34 @@ prediction-context adapter returns raw arrays as float32 for the kit's unchanged
 postprocessor. These loaders are unit-tested with runtime doubles; actual
 checkpoint compatibility and speed require the controller's model run.
 
+Native Core ML export additionally requires the `coreml` extra, pinned to
+`coremltools==9.1.dev1` with a package-specific prerelease allowance. Unit tests
+need neither extra. The controller installs both `models` and `coreml` for export;
+native inference needs `coreml`. `coreml_export` verifies the layout-torch pin and
+uses the same offline constructor and strict safetensors loader as the eager
+runner. RF-DETR's own exporter produces ML Program bundles at fixed batch 1,
+1920 x 1920 input, with iOS15 minimum deployment target and float32/float16
+compute. No Neural Engine graph rewrite is enabled. The native exporter supplies
+RF-DETR's operator patches and mask-resize passes.
+
+Packages live at `$VISION_BENCH_ROOT/models/coreml/layout-fp32.mlpackage` and
+`layout-fp16.mlpackage`; adjacent `layout-fp32.json` and `layout-fp16.json` record
+settings and coremltools, Torch and RF-DETR versions. Export refuses destinations
+inside the checkout, including through symlinks, and refuses existing packages
+or records before loading weights. Keep both packages absent for a fresh export.
+Export traces and copies the network, so it is a controller model run subject to
+the watchdog and resource-slot requirements. Coremltools lists Torch 2.8.0 as
+its latest tested version: Torch 2.15.0 emits a warning and attempts conversion.
+Successful conversion, numerical parity and speed still require qualification.
+
+`coreml-gpu-fp32` and `coreml-gpu-fp16` load their matching packages with
+`ComputeUnit.CPU_AND_GPU`; `coreml-all-fp16` loads the same fp16 package with
+`ComputeUnit.ALL`, permitting Neural Engine execution. CPU fallback is allowed
+by both policies. Native output names are read in model-spec order and mapped to
+raw boxes, class logits and mask logits, all converted to NumPy float32 before
+the shared postprocessor. Expected raw shapes are `(1,300,4)`, `(1,300,5)` and
+`(1,300,480,480)`; the masks retain logits at quarter input resolution.
+
 Preprocessing scales the longest side to 1920, pads white at bottom/right, and
 normalizes RGB with ImageNet mean/std. Postprocessing keeps the top 160 query/class
 pairs across four usable classes, applies thresholds `.25/.3/.5/.4`, maps boxes
@@ -170,6 +202,9 @@ per page for context. `compile_s` is the subset spent creating the compiled
 snapshot and warming the raw adapter, including MPS synchronization; it is zero
 for eager/ONNX backends. The compiled factory owns a copy of the loaded weights,
 so controller qualification must include its construction-time memory peak.
+For native Core ML, `compile_s` records synchronous MLModel loading/compilation
+and spec inspection, also included in `load_s`. It includes cached loading on a
+subsequent run, since Core ML does not expose a separate compiler-only timer.
 `infer_s` includes preprocessing, inference, mask postprocessing and RLE, excluding
 image decoding and JSON writing. MPS inference synchronizes before timing ends.
 

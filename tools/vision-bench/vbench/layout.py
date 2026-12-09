@@ -16,7 +16,8 @@ from . import fetch, rle, sets
 CLASSES = ("text", "onomatopoeia", "bubble", "panel")
 THRESHOLDS = (.25, .3, .5, .4)
 SIDE = 1920
-BACKENDS = ("onnx-coreml", "onnx-cpu", "torch-mps", "torch-mps-compiled", "torch-mps-compiled-fp16")
+BACKENDS = ("onnx-coreml", "onnx-cpu", "torch-mps", "torch-mps-compiled", "torch-mps-compiled-fp16",
+            "coreml-gpu-fp32", "coreml-gpu-fp16", "coreml-all-fp16")
 
 
 def preprocess(image: Image.Image) -> tuple[np.ndarray, tuple[int, int]]:
@@ -81,7 +82,8 @@ def _onnx_runner(path: Path, coreml: bool):
     return lambda tensor: session.run(["dets", "labels", "masks"], {input_name: tensor})
 
 
-def _torch_runner(path: Path, *, compiled: bool = False, fp16: bool = False):
+def _load_torch_detector(path: Path):
+    """Construct once from verified offline safetensors for inference or export."""
     if metadata.version("rfdetr") != "1.13.1":
         raise RuntimeError("layout inference requires rfdetr==1.13.1")
     import torch
@@ -116,8 +118,16 @@ def _torch_runner(path: Path, *, compiled: bool = False, fp16: bool = False):
     if "_kp_active_mask" not in state:
         state = {**state, "_kp_active_mask": torch.zeros((0, 0), dtype=torch.bool)}
     network.load_state_dict(state, strict=True)
-    network = network.to("mps").eval()
+    detector.model.model = network.to("mps").eval()
     torch.mps.synchronize()
+    return detector
+
+
+def _torch_runner(path: Path, *, compiled: bool = False, fp16: bool = False):
+    detector = _load_torch_detector(path)
+    import torch
+
+    network = detector.model.model
     forward = network
     if compiled:
         compile_start = time.perf_counter()
@@ -144,7 +154,32 @@ def _torch_runner(path: Path, *, compiled: bool = False, fp16: bool = False):
     return predict
 
 
-def run(model: Literal["onnx-coreml", "onnx-cpu", "torch-mps", "torch-mps-compiled", "torch-mps-compiled-fp16"],
+def _coreml_runner(path: Path, *, all_units: bool = False):
+    import coremltools as ct
+
+    start = time.perf_counter()
+    units = ct.ComputeUnit.ALL if all_units else ct.ComputeUnit.CPU_AND_GPU
+    session = ct.models.MLModel(str(path), compute_units=units)
+    spec = session.get_spec()
+    if len(spec.description.input) != 1 or len(spec.description.output) != 3:
+        raise ValueError("unexpected layout Core ML tensor interface")
+    input_name = spec.description.input[0].name
+    # Native RF-DETR keeps boxes/logits/masks in this spec order, but the
+    # converter generates their names. Prediction dict order is unrelated.
+    output_names = [item.name for item in spec.description.output]
+
+    def predict(tensor):
+        output = session.predict({input_name: tensor})
+        return tuple(np.asarray(output[name], dtype=np.float32) for name in output_names)
+
+    # MLModel construction loads/compiles synchronously; no per-page compile
+    # or extra model warm-up is charged here. Includes spec inspection.
+    predict.compile_s = time.perf_counter() - start
+    return predict
+
+
+def run(model: Literal["onnx-coreml", "onnx-cpu", "torch-mps", "torch-mps-compiled", "torch-mps-compiled-fp16",
+                       "coreml-gpu-fp32", "coreml-gpu-fp16", "coreml-all-fp16"],
         pages: list[Path], out: Path):
     if model not in BACKENDS:
         raise ValueError("unknown layout backend")
@@ -154,11 +189,18 @@ def run(model: Literal["onnx-coreml", "onnx-cpu", "torch-mps", "torch-mps-compil
         raise ValueError("page basenames must be unique")
     start = time.perf_counter()
     is_torch = model.startswith("torch-mps")
-    path = fetch.model_dir("layout-torch" if is_torch else "layout-onnx")
-    if model in {"torch-mps-compiled", "torch-mps-compiled-fp16"}:
-        runner = _torch_runner(path, compiled=True, fp16=model.endswith("-fp16"))
+    if model.startswith("coreml-"):
+        from .coreml_export import package_path
+        path = package_path("fp32" if model.endswith("-fp32") else "fp16")
+        if not path.is_dir():
+            raise FileNotFoundError("Core ML package missing; run vbench.coreml_export first")
+        runner = _coreml_runner(path, all_units=model == "coreml-all-fp16")
     else:
-        runner = _torch_runner(path) if is_torch else _onnx_runner(path, model == "onnx-coreml")
+        path = fetch.model_dir("layout-torch" if is_torch else "layout-onnx")
+        if model in {"torch-mps-compiled", "torch-mps-compiled-fp16"}:
+            runner = _torch_runner(path, compiled=True, fp16=model.endswith("-fp16"))
+        else:
+            runner = _torch_runner(path) if is_torch else _onnx_runner(path, model == "onnx-coreml")
     load_s = time.perf_counter() - start
     compile_s = getattr(runner, "compile_s", 0.)
     out.mkdir(parents=True, exist_ok=True)
