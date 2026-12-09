@@ -3,6 +3,8 @@
 The front end starts it on demand (`python -m vhelper.worker --socket ROOT/run/worker.sock --idle-s N`) and talks
 to it with frames (`vhelper.frames`), one op per frame, many frames per connection:
 
+- `{op: 'load'}` -> `{ok: true}` once the models are loaded (nothing to do when they already are); it never touches
+  a page. The front end sends it before every `read`, so a failure here is known to be the helper's, not the page's.
 - `{op: 'read', page_id, lang}` + image bytes -> `{width, height, count}` + the regions as a JSON array in the body
   (each a `regions.Region` plus `text`; a sound effect's text is ''). Masks can outgrow the 64 KiB header, so the
   regions travel in the body.
@@ -129,6 +131,9 @@ class Worker:
     def handle(self, header: dict, body: bytes) -> tuple[dict, bytes]:
         try:
             op = header.get("op")
+            if op == "load":
+                self._load()
+                return {"ok": True}, b""
             if op == "read":
                 return self._read(header, body)
             if op == "clean":

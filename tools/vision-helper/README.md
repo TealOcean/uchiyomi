@@ -54,7 +54,7 @@ the environment when set, else a new one, printed once by `install.sh` and kept 
 an executable from the root. After a Stop (which disables the agents), the uninstaller runs `launchctl enable` to
 clear that `disabled` entry; launchd then keeps an `enabled` override entry for each label, which launchctl can't
 delete and which is harmless. On Stop the front end refuses new pages and lets step-2 work already taken finish for up to
-15 s (its plist sets launchd's `ExitTimeOut` to 30 s), so a page translated across a Stop keeps its patches.
+12 s (Stop's worst case is 26.1 s, inside the `ExitTimeOut` of 30 s its plist sets), so a page translated across a Stop keeps its patches.
 
 ## Tests
 

@@ -146,9 +146,13 @@ page is in step 1 or 2; new pages start it again).
   the page as failed instead of waiting for the helper. Any other error in the model process (a model that fails to
   load, a Torch/MPS runtime error, anything unexpected) is answered 503 like a crash, and the model process is ended
   so the next page starts a fresh one; 503 also covers a model process that crashed, could not be reached or timed
-  out (review rounds 1 and 2, 2026-12-09). The same request (image and language, matched by sha256) failing that
-  way a second time in a row is answered 422, so a page that always fails is not retried forever, reloading the
-  models each time; any page read successfully, or a different page failing, resets it (review round 3).
+  out (review rounds 1 and 2, 2026-12-09). The models are loaded first, before the page is handed over: a load that
+  fails (an error, a crash, a timeout, a model process that can't start) is always 503 and never counts against the
+  page, so a broken helper leaves pages waiting rather than failing them one by one. Only a failure after the models
+  are ready (an error that isn't the page's, a crash such as running out of memory on a huge image, or a timeout)
+  counts, and only the same request (image and language, matched by sha256) failing that way twice in a row is
+  answered 422, so a page that always fails is not retried forever. Any other outcome in between (a success, a page
+  refusal, a different request failing, a load failure) resets it (review rounds 3 and 4).
 
 ### Menu bar app
 
@@ -167,8 +171,9 @@ page is in step 1 or 2; new pages start it again).
 - Status from the control socket every 5 s; the icon differs for each state.
 - **Start / Stop** turn the front end's login agent on and off. Stop ends the front end and the model process;
   uchiyomi then shows pages as waiting for the helper (owner, 2026-12-09). Before it exits, the front end refuses
-  reads still queued and gives cleanup already under way up to 15 s to finish and be fetched (15 s, plus up to 10 s to stop the
-  model process, plus HTTP shutdown, fits launchd's ExitTimeOut of 30 s; review round 3), so a Stop seldom costs a page its patches (review round 1). Stop lasts until Start, across logins
+  reads still queued and gives cleanup already under way up to 12 s to finish and be fetched (Stop's worst case, every
+  wait at its coded bound, is 26.1 s: 12 s of drain, up to 2 x 5 s to stop the model process, and about 4 s of polls
+  and joins, inside launchd's ExitTimeOut of 30 s; review round 4), so a Stop seldom costs a page its patches (review round 1). Stop lasts until Start, across logins
   and reboots (my call): it uses `launchctl disable` plus `bootout`, Start `enable` plus `bootstrap`, and
   `uninstall.sh` clears the disabled entry and checks it is gone. A fresh install needs only `bootstrap`.
 - **Unload models now** sends `unload`; the front end stays up.

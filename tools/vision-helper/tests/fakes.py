@@ -53,6 +53,7 @@ class Script:
         self.arrived = {}  # op -> threading.Event set when the op arrives
         self.crash_on = set()  # ops after which the worker dies without answering
         self.exit_once = set()  # ops the worker meets as its idle timer fires: it exits cleanly (status 0), once
+        self.load_error = None  # an error name: every `load` answers `{error: load_error}` (models that won't load)
         self.lock = threading.Lock()
 
     def gate(self, op):
@@ -73,6 +74,8 @@ class Script:
         if op in self.exit_once:
             self.exit_once.discard(op)
             raise IdleExit()
+        if op == "load":
+            return ({"error": self.load_error} if self.load_error else {"ok": True}), b""
         if op == "read":
             regions = self.regions()
             return {"width": W, "height": H, "count": len(regions)}, json.dumps(regions).encode()

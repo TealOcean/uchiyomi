@@ -79,7 +79,7 @@ def test_two_steps(parts):
     assert entry.patches == [{"region_id": "r1", "x": 150, "y": 10, "w": 50, "h": 90,
                               "png": b"\x89PNG-fake-patch-bytes"}]
     assert wait_until(lambda: ops(script, "drop"))
-    assert [op for _, op, _ in ops(script) if op != "stats"] == ["read", "clean", "drop"]
+    assert [op for _, op, _ in ops(script) if op != "stats"] == ["load", "read", "clean", "drop"]
     assert len(launcher.calls) == 1 and dispatcher.pages_served == 1
 
 
@@ -347,6 +347,128 @@ def test_a_success_between_failures_resets(parts):
         dispatcher.read("ja", b"bad")
 
 
+def steer_reads(script, crash=(), error=(), refuse=()):
+    """Per request body at `read`: crash the worker, answer `{error}` (not the page's), or refuse it (`page: true`).
+    Other reads succeed."""
+    original = script.handle
+
+    def steered(number, header, body):
+        if header.get("op") == "read":
+            if body in crash:
+                raise ConnectionAbortedError("fake crash")
+            if body in error:
+                return {"error": "RuntimeError"}, b""
+            if body in refuse:
+                return {"error": "ValueError", "page": True}, b""
+        return original(number, header, body)
+    script.handle = steered
+
+
+@pytest.mark.parametrize("broken", ["error", "crash"])
+def test_broken_helper_never_refuses(parts, broken):
+    """Review I1: models that won't load fail every page. Each page is retried first, so p1, p1, p2, p2 must all
+    wait (503): a load failure is the helper's, never the page's, and no page is handed over."""
+    script, launcher, lifecycle, _, dispatcher = parts()
+    if broken == "error":
+        script.load_error = "RuntimeError"
+    else:
+        script.crash_on = {"load"}
+    for body in (b"p1", b"p1", b"p2", b"p2"):
+        with pytest.raises(Unavailable):
+            dispatcher.read("ja", body)
+        assert wait_until(lambda: lifecycle.state() == "idle")  # Ended: the next page starts a fresh one.
+    assert ops(script, "read") == [] and len(launcher.calls) == 4
+    assert dispatcher.waiting == 0
+
+
+def test_page_crashing_the_worker_twice_is_refused(parts):
+    """Owner decision: a page that crashes the worker outright once the models are ready (out of memory on a huge
+    image) counts against it too: 503, then 422 for the same request, so it isn't retried forever."""
+    script, _, lifecycle, _, dispatcher = parts()
+    script.crash_on = {"read"}
+    with pytest.raises(Unavailable):
+        dispatcher.read("ja", b"huge")
+    assert wait_until(lambda: lifecycle.state() == "idle")
+    with pytest.raises(Refused):
+        dispatcher.read("ja", b"huge")
+    assert dispatcher.waiting == 0
+
+
+def test_in_a_row_means_consecutive(parts):
+    """Review M1: A fails at read, B crashes at read, A fails at read: B came between, so all three wait (503)."""
+    script, _, _, _, dispatcher = parts()
+    steer_reads(script, crash={b"B"}, error={b"A"})
+    for body in (b"A", b"B", b"A"):
+        with pytest.raises(Unavailable):
+            dispatcher.read("ja", body)
+
+
+@pytest.mark.parametrize("between", ["success", "page refusal", "load error", "load crash", "launch failure"])
+def test_any_other_outcome_resets(root, between):
+    """Review M1: anything between two read failures of the same request (a success, a page refusal, a load that
+    fails, a worker that can't be started) clears the remembered request, so the second failure is 503 again."""
+    script = Script()
+    launcher = Launcher(script)
+    refuse_launch = []
+
+    def launch(argv, env):
+        if refuse_launch:
+            raise OSError("cannot start")
+        return launcher(argv, env)
+    lifecycle = Lifecycle(config(root), launch, connect_timeout=5, op_timeout=10)
+    dispatcher = Dispatcher(lifecycle, PageStore(clock=Clock()))
+    dispatcher.start()
+    try:
+        steer_reads(script, error={b"bad"}, refuse={b"refused"})
+        with pytest.raises(Unavailable):
+            dispatcher.read("ja", b"bad")
+        if between == "success":
+            assert dispatcher.read("ja", b"good")["regions"]
+        elif between == "page refusal":
+            with pytest.raises(Refused):
+                dispatcher.read("ja", b"refused")
+        else:
+            if between == "load error":
+                script.load_error = "RuntimeError"
+            elif between == "load crash":
+                script.crash_on = {"load"}
+            else:
+                refuse_launch.append(True)
+            with pytest.raises(Unavailable):  # The same request, failing before it is handed over.
+                dispatcher.read("ja", b"bad")
+            script.load_error, script.crash_on = None, set()
+            refuse_launch.clear()
+        with pytest.raises(Unavailable):
+            dispatcher.read("ja", b"bad")
+        with pytest.raises(Refused):  # Now twice in a row at read.
+            dispatcher.read("ja", b"bad")
+    finally:
+        dispatcher.close()
+
+
+def test_launch_failure_never_counts(root):
+    """A worker that can't be started is the helper's fault: the same page meeting it again and again stays 503."""
+    def launch(argv, env):
+        raise OSError("cannot start")
+    lifecycle = Lifecycle(config(root), launch, connect_timeout=1, op_timeout=1)
+    dispatcher = Dispatcher(lifecycle, PageStore())
+    dispatcher.start()
+    try:
+        for _ in range(3):
+            with pytest.raises(Unavailable):
+                dispatcher.read("ja", b"1")
+    finally:
+        dispatcher.close()
+
+
+def test_models_loaded_before_the_page_is_handed_over(parts):
+    """Every read is preceded by a `load` on the same worker."""
+    script, _, _, _, dispatcher = parts()
+    dispatcher.read("ja", b"1")
+    dispatcher.read("ja", b"2")
+    assert [op for _, op, _ in script.ops if op in ("load", "read")] == ["load", "read", "load", "read"]
+
+
 def test_idle_exit_noticed(parts):
     script, launcher, lifecycle, store, dispatcher = parts(idle_s=0.3)
     page = dispatcher.read("ja", b"1")
@@ -433,7 +555,8 @@ def test_store_finish_after_drop_is_ignored():
 def test_idle_exit_race_retried_once(parts):
     script, launcher, _, _, dispatcher = parts()
     dispatcher.read("ja", b"1")
-    script.exit_once = {"read"}  # The worker's timer fires just as the next read arrives: it exits with status 0.
+    # The worker's timer fires just as the next page's first op (`load`) arrives: it exits with status 0.
+    script.exit_once = {"load"}
     page = dispatcher.read("ja", b"2")
     assert page["regions"] and len(launcher.calls) == 2
     assert launcher.processes[0].returncode == 0
@@ -441,7 +564,7 @@ def test_idle_exit_race_retried_once(parts):
 
 def test_crash_on_fresh_worker_not_retried(parts):
     script, launcher, _, _, dispatcher = parts()
-    script.exit_once = {"read"}  # Even a clean exit is not retried on a worker started for this very op.
+    script.exit_once = {"load"}  # Even a clean exit is not retried on a worker started for this very op.
     with pytest.raises(Unavailable):
         dispatcher.read("ja", b"1")
     assert len(launcher.calls) == 1

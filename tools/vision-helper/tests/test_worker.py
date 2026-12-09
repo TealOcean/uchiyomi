@@ -213,6 +213,30 @@ def test_load_order_once():
     assert models.events.count("layout") == models.events.count("reader") == models.events.count("lama") == 1
 
 
+def test_load_op():
+    """`load` loads the models (in the read order) and touches no page."""
+    models = FakeModels(ITEMS)
+    w = worker.Worker(models)
+    assert call(w, {"op": "load"}) == ({"ok": True}, b"")
+    assert models.events == ["layout", "reader", "reader.load", "lama"]
+    assert call(w, {"op": "stats"})[0]["held"] == 0
+
+
+def test_load_failure_is_a_type_only_error():
+    """Models that won't load: `{error}` without `page`, so the front end blames the helper, never the page."""
+    assert call(worker.Worker(BrokenModels(ITEMS)), {"op": "load"}) == ({"error": "RuntimeError"}, b"")
+
+
+def test_load_does_nothing_once_loaded():
+    """A second request on the same worker doesn't reload: each model is loaded once across loads and reads."""
+    models = FakeModels(ITEMS)
+    w = worker.Worker(models)
+    for page_id in ("p1", "p2"):
+        assert call(w, {"op": "load"}) == ({"ok": True}, b"")
+        read(w, page_id, "ja", png(lettered()))
+    assert models.events.count("layout") == models.events.count("reader.load") == models.events.count("lama") == 1
+
+
 def test_empty_page():
     w = worker.Worker(FakeModels([]))
     assert read(w, "p1", "ko", png(blank())) == []

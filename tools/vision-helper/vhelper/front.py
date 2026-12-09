@@ -70,6 +70,9 @@ _PAGE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _PATCHES = re.compile(r"/v1/pages/([^/]*)/patches")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _CONTROL_LINE = 4096
+POLL_S = 0.1  # The HTTP server's and the control loop's poll for a stop.
+THREAD_JOIN_S = 1.0  # Each of those threads ends within one poll of being told to stop.
+MAIN_POLL_S = 1.0  # main()'s poll for SIGTERM.
 
 
 class BadImage(ValueError):
@@ -295,7 +298,7 @@ class FrontEnd:
         self._http = _Server(self._family, self._address, self)
         listener = self._bind_control()
         self.dispatcher.start()
-        for target, args in ((self._http.serve_forever, (0.1,)), (self._control_loop, (listener,))):
+        for target, args in ((self._http.serve_forever, (POLL_S,)), (self._control_loop, (listener,))):
             thread = threading.Thread(target=target, args=args, daemon=True)
             thread.start()
             self._threads.append(thread)
@@ -313,7 +316,7 @@ class FrontEnd:
             self._http.shutdown()
             self._http.server_close()
         for thread in self._threads:
-            thread.join(5)
+            thread.join(THREAD_JOIN_S)
         self.dispatcher.close()
         self._remove_control()
 
@@ -359,7 +362,7 @@ class FrontEnd:
         # Polls the stop flag rather than being closed from another thread, which would leave accept blocked.
         with listener:
             while not self._stopping.is_set():
-                if not select.select([listener], [], [], 0.1)[0]:
+                if not select.select([listener], [], [], POLL_S)[0]:
                     continue
                 try:
                     connection, _ = listener.accept()
@@ -435,7 +438,7 @@ def main(argv=None):
         signal.signal(signum, lambda signum, frame: stop.set())
     front.start()
     try:
-        while not stop.wait(1):
+        while not stop.wait(MAIN_POLL_S):
             pass
     finally:
         front.close()  # Ends the model worker too.

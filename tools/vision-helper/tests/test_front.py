@@ -289,6 +289,23 @@ def test_worker_runtime_error_is_503(running):
     assert len(launcher.calls) == 2
 
 
+def test_broken_helper_is_503_page_by_page(running):
+    """Review I1's repro: models that won't load fail every page; uchiyomi retries each page once first. The order
+    p1, p1, p2, p2 must be all 503, never 422: the chapter waits for the helper instead of failing page by page."""
+    fe, script, _, _ = running()
+    script.load_error = "RuntimeError"
+    p1, p2 = image(size=(64, 48)), image(size=(48, 64))
+    assert [post_page(fe, body)[0] for body in (p1, p1, p2, p2)] == [503, 503, 503, 503]
+    assert fe.dispatcher.waiting == 0
+
+
+def test_page_crashing_the_worker_twice_is_422(running):
+    """A page that crashes the worker once the models are ready: 503, then 422 for the same page."""
+    fe, script, _, _ = running()
+    script.crash_on = {"read"}
+    assert [post_page(fe)[0] for _ in range(2)] == [503, 422]
+
+
 def test_failed_clean_is_404(running):
     fe, script, _, _ = running()
     gate = script.gate("clean")

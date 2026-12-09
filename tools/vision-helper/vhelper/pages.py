@@ -5,8 +5,10 @@ before any step 2 (`clean`), since readings gate translation; an `unload` only o
 when no page has step-2 work left in the worker, a restart that fell due (restart cap, memory guard) ends it.
 
 An exception nobody expected fails only the job it came from (503) and is logged by type alone; the thread goes on.
-A read the worker fails (an `{error}` reply that isn't the page's) is 503, but the same request failing twice in a
-row is the page's fault after all: 422, so uchiyomi stops retrying a page that reloads the models every time.
+A read is two worker ops: `load` (the models), then `read` (the page). Any failure at `load` (including a worker
+that can't start) is the helper's: 503, never counted against the page. Once the models are ready, a `read` the
+worker fails without blaming the page (an `{error}` reply without `page`, a crash, a timeout) is 503, but the same
+request failing that way twice in a row is the page's fault after all: 422, so uchiyomi stops retrying it.
 On close, reads still queued are refused and step-2 work queued or in flight gets up to DRAIN_S to finish, so the
 patches of a page translated across a Stop are kept.
 """
@@ -28,9 +30,11 @@ from .lifecycle import Lifecycle, WorkerFailed
 log = logging.getLogger("vhelper.pages")
 
 RETENTION_S = 600.0
-# Stop's worst case: 15 s of drain, plus up to 10 s for the worker from SIGTERM to SIGKILL (Lifecycle's
-# stop_timeout), plus HTTP shutdown, fits launchd's ExitTimeOut of 30 s (plists.py) with margin.
-DRAIN_S = 15.0
+# Stop's worst case, every wait at its coded bound: main's 1 s poll for the signal, 12 s of drain, 1 s for an op in
+# flight to read the worker's exit status, 2 x 5 s to stop the worker (Lifecycle's stop_timeout: SIGTERM, wait,
+# SIGKILL, wait; the worker exits on SIGTERM at once), 0.1 s for the HTTP server's poll and 2 x 1 s of thread joins
+# = 26.1 s, inside launchd's ExitTimeOut of 30 s (plists.py) by 3.9 s. test_install checks the sum.
+DRAIN_S = 12.0
 CAPACITY = 16
 MAX_WAITING = 8
 
@@ -131,8 +135,8 @@ class Dispatcher:
         self._closed = False  # nothing more runs
         self._thread = None
         self.pages_served = 0
-        # sha256 of the last read (language and image) the worker failed with an error that wasn't the page's.
-        # Only the dispatcher thread touches it.
+        # sha256 of the last read (language and image) the worker failed at the read stage, if the very last read
+        # did. Only the dispatcher thread touches it.
         self._last_failed: bytes | None = None
 
     @property
@@ -275,32 +279,17 @@ class Dispatcher:
     def _read(self, job: _Read):
         page_id = secrets.token_urlsafe(16)
         request = hashlib.sha256(job.lang.encode() + b"\0" + job.body).digest()
+        # Taken and cleared: only a failure at the read stage remembers a request again, so any other outcome (a
+        # success, a page refusal, a load failure) breaks the run (review M1).
+        previous, self._last_failed = self._last_failed, None
         try:
-            try:
-                reply, data = self.lifecycle.call({"op": "read", "page_id": page_id, "lang": job.lang}, job.body,
-                                                  start=True, retry_idle_exit=True)
-                if "error" in reply:
-                    if reply.get("page") is True:
-                        raise Refused("worker refused the page")
-                    self.lifecycle.stop()  # A broken worker: the next page starts a fresh one, as after a crash.
-                    if self._last_failed == request:  # Twice in a row: the page, so stop it being retried.
-                        self._last_failed = None
-                        raise Refused("worker failed the page twice")
-                    self._last_failed = request
-                    raise Unavailable("worker failed")
-                regions = json.loads(data)
-                if not isinstance(regions, list):
-                    raise Unavailable("worker reply malformed")
-                result = dict(page_id=page_id, width=reply["width"], height=reply["height"], regions=regions)
-            except WorkerFailed as error:
-                raise Unavailable("worker failed") from error
-            except (KeyError, TypeError, ValueError) as error:
-                raise Unavailable("worker reply malformed") from error
+            self._load()
+            result = self._read_page(job, page_id, request, previous)
         except (Unavailable, Refused) as error:
             self._release()
             job.future.set_exception(error)
             return
-        self._last_failed = None
+        regions = result["regions"]
         self.store.add(page_id)
         cleanable = any(region.get("cls") == "caption" for region in regions if isinstance(region, dict))
         if not cleanable:
@@ -311,6 +300,44 @@ class Dispatcher:
         self._release()
         job.future.set_result(result)
         self.lifecycle.after_page(read=True)
+
+    def _load(self):
+        """Make sure the worker's models are loaded before the page is handed over. Any failure here (no worker, a
+        load error, a crash or timeout) is the helper's: 503, worker ended, never counted against the page."""
+        try:
+            reply, _ = self.lifecycle.call({"op": "load"}, start=True, retry_idle_exit=True)
+        except WorkerFailed as error:
+            raise Unavailable("worker failed") from error
+        if reply.get("ok") is not True:
+            self.lifecycle.stop()  # A broken worker: the next page starts a fresh one.
+            raise Unavailable("models did not load")
+
+    def _read_page(self, job, page_id, request, previous):
+        """The read itself, on a worker whose models are ready. A failure that isn't plainly the page's (an error
+        reply without `page`, a crash, a timeout) is 503 the first time and 422 when the same request fails this
+        way again straight after (it may be the page: an image that runs the worker out of memory)."""
+        try:
+            try:
+                reply, data = self.lifecycle.call({"op": "read", "page_id": page_id, "lang": job.lang}, job.body)
+            except WorkerFailed as error:
+                self._count_failure(request, previous, error)
+            if "error" in reply:
+                if reply.get("page") is True:
+                    raise Refused("worker refused the page")
+                self._count_failure(request, previous, None)
+            regions = json.loads(data)
+            if not isinstance(regions, list):
+                raise Unavailable("worker reply malformed")
+            return dict(page_id=page_id, width=reply["width"], height=reply["height"], regions=regions)
+        except (KeyError, TypeError, ValueError) as error:
+            raise Unavailable("worker reply malformed") from error
+
+    def _count_failure(self, request, previous, cause):
+        self.lifecycle.stop()  # A broken worker: the next page starts a fresh one, as after a crash.
+        if previous == request:  # Twice in a row: the page, so stop it being retried (and forget it).
+            raise Refused("worker failed the page twice") from cause
+        self._last_failed = request
+        raise Unavailable("worker failed") from cause
 
     def _clean(self, page_id: str, cleanable: bool):
         if cleanable and self.store.get(page_id) is not None:

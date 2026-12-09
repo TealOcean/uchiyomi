@@ -26,6 +26,8 @@ from .config import Config, run_dir
 from .frames import FrameError, recv_frame, send_frame
 
 Launch = Callable[[list[str], Mapping[str, str]], "subprocess.Popen"]
+# How long an op that broke waits for the worker's exit status (to tell an idle exit from a crash).
+EXIT_STATUS_WAIT_S = 1.0
 
 
 class WorkerFailed(RuntimeError):
@@ -38,7 +40,7 @@ def default_launch(argv, env):
 
 class Lifecycle:
     def __init__(self, cfg: Config, launch: Launch = default_launch, *, connect_timeout: float = 60.0,
-                 op_timeout: float = 600.0, stop_timeout: float = 10.0):
+                 op_timeout: float = 600.0, stop_timeout: float = 5.0):
         self.cfg = cfg
         self.launch = launch
         self.connect_timeout = connect_timeout
@@ -161,7 +163,7 @@ class Lifecycle:
             return recv_frame(connection)
         except (OSError, FrameError, EOFError) as error:
             try:
-                idle_exit = process.wait(1) == 0
+                idle_exit = process.wait(EXIT_STATUS_WAIT_S) == 0
             except subprocess.TimeoutExpired:
                 idle_exit = False
             self.stop()

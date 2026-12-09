@@ -16,7 +16,7 @@ import sys
 
 import pytest
 
-from vhelper import installer, plists, uninstall
+from vhelper import front, installer, lifecycle, plists, uninstall
 from vhelper.config import Config
 from vhelper.front import config_from_root, read_env_file
 from vhelper.lifecycle import Lifecycle
@@ -62,11 +62,15 @@ def test_render_front(tmp_path):
 
 
 def test_stop_fits_exit_timeout(tmp_path):
-    """Stop's worst case: the drain, then up to the worker's stop timeout from SIGTERM to SIGKILL, then about 5 s
-    of HTTP shutdown, all within launchd's ExitTimeOut, after which launchd kills the front end."""
+    """Stop's worst case, every wait at its coded bound, must end at least 2 s inside launchd's ExitTimeOut (after
+    which launchd kills the front end): main's poll for the signal; the drain; an op in flight waiting for the
+    worker's exit status; the worker's stop (SIGTERM, wait, SIGKILL, wait); the HTTP server's poll; and the joins of
+    the HTTP and control threads."""
     exit_timeout = plistlib.loads(plists.render(cfg(tmp_path / "root"), "front", home=tmp_path / "home"))["ExitTimeOut"]
     stop_timeout = inspect.signature(Lifecycle).parameters["stop_timeout"].default
-    assert DRAIN_S + stop_timeout + 5 <= exit_timeout
+    worst = (front.MAIN_POLL_S + DRAIN_S + lifecycle.EXIT_STATUS_WAIT_S + 2 * stop_timeout + front.POLL_S
+             + 2 * front.THREAD_JOIN_S)
+    assert worst + 2 <= exit_timeout
 
 
 def test_render_menu(tmp_path):
