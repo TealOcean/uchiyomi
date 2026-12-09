@@ -321,6 +321,9 @@ mean CER, errors; ms per crop batched and single; load time; peak memory.
 - [ ] **Step 5 (controller, heavy, ~15 min, oMLX idle):** 20 Black Jack pages, reader = Task 4's winner, idle 60 s:
   one cold page after `wait_cold`, then 19 warm; repeat the cold page 3 times.
 - [ ] **Step 6 (controller, heavy + live, ~15 min, oMLX translating):** the same with `load='translating'`.
+- The `translating` run loads oMLX, part of the live stack: its request is "live:" as well as "heavy:" and names the
+  oMLX model, the number of requests, their concurrency and how long the load lasts, and confirms that no real
+  translation is in flight (The-Boss, 2026-12-09).
 - [ ] **Step 7: Commit** `feat(vision-bench): Ray Serve chain timing`.
 
 ### Task 7: Results and verdict
