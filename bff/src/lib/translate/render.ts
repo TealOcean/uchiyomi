@@ -359,11 +359,16 @@ async function fitText(text: string, dark: boolean, font: string, w: number, h: 
   return { ...fit, size: choice.size, fits: false, preW: t.info.width };
 }
 
-/** How much two boxes overlap: the shared area over the smaller one's. */
-const overlap = (a: Region['box'], b: Region['box']) => {
-  const w = Math.min(a[2], b[2]) - Math.max(a[0], b[0]), h = Math.min(a[3], b[3]) - Math.max(a[1], b[1]);
-  if (w <= 0 || h <= 0) return 0;
-  return (w * h) / Math.min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]));
+/** Shared mask pixels over the smaller mask's pixel count, in page coordinates. */
+const overlap = (a: Mask, b: Mask) => {
+  const x0 = Math.max(a.bounds[0], b.bounds[0]), y0 = Math.max(a.bounds[1], b.bounds[1]);
+  const x1 = Math.min(a.bounds[2], b.bounds[2]), y1 = Math.min(a.bounds[3], b.bounds[3]);
+  if (x1 <= x0 || y1 <= y0) return 0;
+  let shared = 0;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    if (a.inside[(y - a.y0) * a.w + x - a.x0] && b.inside[(y - b.y0) * b.w + x - b.x0]) shared++;
+  }
+  return shared / Math.min(a.inside.reduce((n, p) => n + p, 0), b.inside.reduce((n, p) => n + p, 0));
 };
 const middle = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1];
 
@@ -395,7 +400,7 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
   // Texts in one bubble are drawn as one, in reading order.
   const groups: Spot[][] = [];
   for (const s of spots) {
-    const same = s.mask && groups.find((g) => g[0].mask && overlap(g[0].mask.bounds, s.mask!.bounds) > 0.9);
+    const same = s.mask && groups.find((g) => g[0].mask && overlap(g[0].mask, s.mask!) > 0.5);
     if (same) same.push(s); else groups.push([s]);
   }
 

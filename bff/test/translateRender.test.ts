@@ -204,6 +204,33 @@ test('a crescent-shaped bubble gets a room over its text', async () => {
     'the translation stays in the arm containing the source');
 });
 
+test('a separate bubble inside another masks bounds stays its own group', async () => {
+  // The small rectangle sits in the C's open middle: its bounds are contained, but the white shapes never touch.
+  const before = await svgPage([
+    '<rect width="400" height="300" fill="#888"/>',
+    '<path d="M80 40 H260 V85 H130 V215 H260 V260 H80 Z" fill="white" stroke="black" stroke-width="4"/>',
+    '<rect x="96" y="100" width="16" height="100" fill="black"/>',
+    '<rect x="170" y="115" width="60" height="70" fill="white" stroke="black" stroke-width="4"/>',
+    '<rect x="190" y="135" width="20" height="30" fill="black"/>',
+  ].join(''));
+  const regions = [
+    region({ box: [88, 90, 120, 210], text: 'First', source: 'こんにちは', letter: 16 }),
+    region({ box: [184, 130, 216, 170], text: 'Second', source: 'さようなら', letter: 16 }),
+  ];
+  // Exercise both input orders so grouping does not depend on which mask is smaller or which window starts first.
+  for (const ordered of [regions, [...regions].reverse()]) {
+    const report: GroupReport[] = [];
+    await renderPage(before, ordered, 'en', FIXTURE_FONTS, report);
+    assert.equal(report.length, 2, 'disjoint mask pixels must not merge on contained bounds');
+    assert.deepEqual(report.map((g) => [g.n, g.source, g.text]), ordered.map((r) => [1, r.source, r.text]));
+    assert.ok(report.every((g) => g.mask && g.paint), 'both shapes are accepted and painted independently');
+    const big = report.find((g) => g.text === 'First')!.mask!.bounds;
+    const small = report.find((g) => g.text === 'Second')!.mask!.bounds;
+    assert.ok(small[0] > big[0] && small[1] > big[1] && small[2] < big[2] && small[3] < big[3],
+      'the small mask bounds lie inside the C mask bounds');
+  }
+});
+
 test('a padded text box crossing a tight arm still gets a room over its text', async () => {
   const before = await svgPage([
     '<rect width="400" height="300" fill="#888"/>',

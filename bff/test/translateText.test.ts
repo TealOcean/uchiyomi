@@ -103,6 +103,46 @@ test('a vertical Japanese bubble reads its columns right to left, and Japanese b
   assert.deepEqual(bubblesOf(lines, 'zh').map((b) => b.text), ['ちがういや', 'こんにちは']);
 });
 
+test('low-confidence ASCII noise is dropped before grouping Japanese columns', () => {
+  // Without the Japanese-only filter, the nearby art reading extends the real bubble and changes its source.
+  const japanese = line([100, 100, 120, 200], 'こんにちは', 0.95);
+  const noise = line([130, 100, 150, 200], 'MIM', 0.51);
+  for (const lang of ['ja', 'ja-JP']) {
+    for (const text of ['MIM', ' (MIM!) ', 'MMmMm']) {
+      const bubbles = bubblesOf([japanese, { ...noise, text }], lang);
+      assert.deepEqual(bubbles, [{
+        box: [100, 100, 120, 200], vertical: true, text: 'こんにちは', score: 0.95,
+        lines: [[100, 100, 120, 200]],
+      }]);
+    }
+    for (const score of [0.7, 0.95]) {
+      assert.deepEqual(bubblesOf([japanese, { ...noise, score }], lang).map((b) => b.text), ['MIMこんにちは']);
+    }
+    for (const text of ['こんにちは', 'MIMあ', 'M1M', '！？']) {
+      assert.deepEqual(bubblesOf([line(noise.box, text, 0.51)], lang).map((b) => b.text), [text]);
+    }
+    assert.deepEqual(bubblesOf([noise], lang), []);
+  }
+  for (const lang of ['en', 'zh', 'ko']) {
+    assert.deepEqual(bubblesOf([noise], lang).map((b) => b.text), ['MIM']);
+  }
+});
+
+test('nearby bubbles stay separate while their half-thickness column gaps stay grouped', () => {
+  // Thickness 20: 10 px (0.5×) within either bubble, 17 px (0.85×) between them.
+  // The old 18 px padding connects all four columns into one bubble.
+  const bubbles = bubblesOf([
+    line([100, 100, 120, 200], '一'), line([130, 100, 150, 200], '二'),
+    line([167, 100, 187, 200], '三'), line([197, 100, 217, 200], '四'),
+  ], 'ja');
+  assert.deepEqual(bubbles.map((b) => b.text), ['四三', '二一']);
+  assert.deepEqual(bubbles.map((b) => b.box), [[167, 100, 217, 200], [100, 100, 150, 200]]);
+  assert.deepEqual(bubbles.map((b) => b.lines), [
+    [[197, 100, 217, 200], [167, 100, 187, 200]],
+    [[130, 100, 150, 200], [100, 100, 120, 200]],
+  ]);
+});
+
 test('the page itself goes to the model when the OCR looks unreliable, with a stricter bar for Korean', () => {
   const b = (text: string, score: number) => ({ box: [0, 0, 10, 10] as [number, number, number, number], vertical: false, text, score, lines: [] });
   const clean = [b('What are you doing here?', 0.96), b('Nothing much.', 0.95)];
