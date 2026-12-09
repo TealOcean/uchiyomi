@@ -1,16 +1,20 @@
 // Translated pages (v0.85.0), the picture: lib/translate/render.ts paints over each translated bubble in its own colour
 // and shape and sets the translation inside; a sound effect drawn on the art is left alone, and a longer caption on the
-// art gets a box. The copy keeps the page's size and format. Pure sharp; no model, no database. The fonts come with the
-// engine's download, so here sharp falls back to whatever it has: the tests count ink, they never read the letters.
+// art gets a box. The copy keeps the page's size and format. Pure sharp; no model, no database. Tests that measure
+// lettering use the bundled font so their ink, size and wrapping assertions do not depend on system fonts.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import path from 'node:path';
 import sharp from 'sharp';
 import { prepareTranslation, renderPage, type GroupReport, type Region } from '../src/lib/translate/render';
 import * as renderer from '../src/lib/translate/render';
 
 const W = 400, H = 300;
 const NO_FONTS = '/nonexistent-fonts';
+// Comic Neue Bold, pinned by scripts/translate-pack/pack.mjs (OFL.txt alongside the fixture).
+// SHA-256: 3e7e5fccfd7e0788f317b43312151c1bd5cf058c9697a8d83eac3939050bd61e
+const FIXTURE_FONTS = path.join(__dirname, 'fixtures', 'fonts');
 
 /** A white page with black "lettering" blocks, and a closed speech bubble (an ellipse's outline) around them when asked. */
 async function page(opts: { bubble: boolean; format?: 'png' | 'jpeg' }): Promise<Buffer> {
@@ -41,7 +45,7 @@ const region = (o: Partial<Region> = {}): Region => ({ box: TEXT_BOX, text: 'Hi'
 test('the report says what happened to each group', async () => {
   const before = await page({ bubble: true });
   const report: GroupReport[] = [];
-  const out = await renderPage(before, [region()], 'en', NO_FONTS, report);
+  const out = await renderPage(before, [region()], 'en', FIXTURE_FONTS, report);
   assert.equal(report.length, 1);
   const entry = report[0];
   assert.equal(entry.n, 1);
@@ -57,7 +61,7 @@ test('the report says what happened to each group', async () => {
   assert.ok(entry.size && entry.size >= 9);
   assert.equal(entry.glyphPx, entry.size);
   assert.ok(entry.textRect);
-  const withoutReport = await renderPage(before, [region()], 'en', NO_FONTS);
+  const withoutReport = await renderPage(before, [region()], 'en', FIXTURE_FONTS);
   assert.deepEqual(out.buffer, withoutReport.buffer, 'reporting leaves the drawing unchanged');
 });
 
@@ -85,7 +89,7 @@ test('no report entries for regions with nothing to say', async () => {
 test('the report records the glyph size after scaling', async () => {
   const before = await page({ bubble: true });
   const report: GroupReport[] = [];
-  await renderPage(before, [region({ text: 'A very long translation. '.repeat(100) })], 'en', NO_FONTS, report);
+  await renderPage(before, [region({ text: 'A very long translation. '.repeat(100) })], 'en', FIXTURE_FONTS, report);
   assert.equal(report.length, 1);
   const entry = report[0];
   assert.equal(entry.outcome, 'scaled');
@@ -140,7 +144,7 @@ test('an open region returns when the page cap is fractional and rounds down', a
 
 test('a closed bubble is painted over in its own shape, its outline kept, and the translation set inside', async () => {
   const before = await page({ bubble: true });
-  const out = await renderPage(before, [region()], 'en', NO_FONTS);
+  const out = await renderPage(before, [region()], 'en', FIXTURE_FONTS);
   const meta = await sharp(out.buffer).metadata();
   assert.deepEqual([meta.width, meta.height, out.contentType], [W, H, 'image/png'], 'the page\'s size and format');
   const was = await ink(before, TEXT_BOX);
@@ -162,7 +166,7 @@ test('a sound effect on the art is left as drawn; a longer caption on the art ge
   // Reintroduce by boxing every region: "ドン" gets a white box over the art.
   const sfx = await renderPage(before, [region({ source: 'ドン!', text: 'Boom!' })], 'en', NO_FONTS);
   assert.equal(await ink(sfx.buffer, TEXT_BOX), was, 'the sound effect is untouched');
-  const caption = await renderPage(before, [region({ source: 'その頃、東京では', text: 'Meanwhile, in Tokyo' })], 'en', NO_FONTS);
+  const caption = await renderPage(before, [region({ source: 'その頃、東京では', text: 'Meanwhile, in Tokyo' })], 'en', FIXTURE_FONTS);
   assert.ok(await ink(caption.buffer, TEXT_BOX) < was / 2, 'the caption is boxed and rewritten');
 });
 
@@ -186,7 +190,7 @@ test('a narrow column of vertical text is found in its wide bubble', async () =>
   // short (a sound effect, by that rule), and the Japanese is left as it was.
   const before = await svgPage('<ellipse cx="200" cy="150" rx="160" ry="70" fill="white" stroke="black" stroke-width="4"/><rect x="270" y="105" width="20" height="90" fill="black"/>');
   const column: Region['box'] = [266, 101, 294, 199];
-  const out = await renderPage(before, [{ box: column, text: 'An enemy?', source: '敵か', letter: 20 }], 'en', NO_FONTS);
+  const out = await renderPage(before, [{ box: column, text: 'An enemy?', source: '敵か', letter: 20 }], 'en', FIXTURE_FONTS);
   assert.ok(await ink(before, [270, 105, 290, 195]) > 1500);
   assert.ok(await ink(out.buffer, [270, 105, 290, 195]) < 200, 'the column is painted over');
   assert.ok(await ink(out.buffer, [195, 77, 205, 83]) > 10, 'and the outline kept');
@@ -203,7 +207,7 @@ test('two lines in one bubble with two lobes are both painted over, and drawn as
   const out = await renderPage(before, [
     { box: [236, 106, 264, 194], text: "You're still breathing.", source: '息はあるな', letter: 20 },
     { box: [136, 116, 164, 184], text: 'An enemy?', source: '敵か？', letter: 20 },
-  ], 'en', NO_FONTS);
+  ], 'en', FIXTURE_FONTS);
   // Reintroduce the fixed window: the left lobe's line is read as open and short, and stays in Japanese.
   assert.ok(await ink(out.buffer, [240, 110, 260, 190]) < 400, 'the right lobe');
   assert.ok(await ink(out.buffer, [140, 120, 160, 180]) < 400, 'the left lobe');
@@ -215,7 +219,7 @@ test('a light panel closed off by the art is not a bubble: its art stays', async
   // the circle is painted white.
   const before = await svgPage('<rect x="20" y="20" width="360" height="260" fill="white" stroke="black" stroke-width="4"/><circle cx="100" cy="150" r="40" fill="black"/><rect x="220" y="120" width="120" height="25" fill="black"/><rect x="220" y="155" width="100" height="25" fill="black"/>');
   const figure: [number, number, number, number] = [70, 120, 130, 180];
-  const out = await renderPage(before, [{ box: [216, 116, 344, 184], text: 'Meanwhile, at the castle', source: 'その頃、城では', letter: 22 }], 'en', NO_FONTS);
+  const out = await renderPage(before, [{ box: [216, 116, 344, 184], text: 'Meanwhile, at the castle', source: 'その頃、城では', letter: 22 }], 'en', FIXTURE_FONTS);
   assert.equal(await ink(out.buffer, figure), await ink(before, figure), 'the figure is untouched');
   assert.ok(await ink(out.buffer, [220, 120, 340, 180]) < 2000, 'and the caption is boxed and rewritten');
 });
@@ -244,7 +248,7 @@ test('a tight bubble keeps its outline when the OCR box crosses it', async () =>
     <ellipse cx="502" cy="620" rx="100" ry="230" fill="white" stroke="black" stroke-width="5"/>${cols}</svg>`)).png().toBuffer();
   // Letter is the padded line thickness: a 34 px column with about 24 px of unclip padding on each side.
   const out = await renderPage(before, [region({ box: [416, 446, 588, 794], letter: 82,
-    text: "I don't understand what you're saying, Kirishima-senpai!" })], 'en', NO_FONTS);
+    text: "I don't understand what you're saying, Kirishima-senpai!" })], 'en', FIXTURE_FONTS);
   const sides: Region['box'][] = [[398, 580, 407, 660], [597, 580, 606, 660]];
   for (const side of sides) assert.equal(await ink(out.buffer, side), await ink(before, side), 'the sides of the outline survive');
   const { data, info } = await sharp(out.buffer).removeAlpha().raw().toBuffer({ resolveWithObject: true });
@@ -268,7 +272,7 @@ test('closed counters in Japanese lettering do not become the whole bubble', asy
     <rect width="1000" height="1100" fill="#bbb"/>
     <ellipse cx="503" cy="540" rx="110" ry="200" fill="white" stroke="black" stroke-width="5"/>${squares}</svg>`)).png().toBuffer();
   const out = await renderPage(before, [region({ box: [441, 378, 565, 702], letter: 124,
-    source: '口日田ロ口', text: 'Hi' })], 'en', NO_FONTS);
+    source: '口日田ロ口', text: 'Hi' })], 'en', FIXTURE_FONTS);
   const column: Region['box'] = [479, 416, 527, 664];
   const was = await ink(before, column), now = await ink(out.buffer, column);
   assert.ok(was > 4000, `the hollow squares have ink: ${was}`);
@@ -288,14 +292,15 @@ async function tallPage(rx: number, ry: number, colW: number): Promise<Buffer> {
 test('large original lettering still gets a translation when ten shrinking steps would stop too soon', async () => {
   const before = await tallPage(110, 330, 70);
   const out = await renderPage(before, [region({ box: [761, 965, 839, 1435], letter: 80,
-    text: 'Kirishimasenpai'.repeat(4) })], 'en', NO_FONTS);
+    text: 'Kirishimasenpai'.repeat(4) })], 'en', FIXTURE_FONTS);
   assert.ok(await ink(out.buffer, [760, 1050, 840, 1350]) > 100, 'the painted bubble has translation ink');
 });
 
 test('a narrow one-column bubble uses its available width for English', async () => {
   const before = await tallPage(70, 260, 50);
+  const report: GroupReport[] = [];
   const out = await renderPage(before, [region({ box: [771, 1014, 829, 1386], letter: 50,
-    text: 'Kirishima-senpai, please explain what happened!' })], 'en', NO_FONTS);
+    text: 'Kirishima-senpai, please explain what happened!' })], 'en', FIXTURE_FONTS, report);
   const { data, info } = await sharp(out.buffer).removeAlpha().raw().toBuffer({ resolveWithObject: true });
   let left = 850, right = 750;
   for (let y = 1040; y < 1360; y++) for (let x = 750; x < 850; x++) {
@@ -303,10 +308,11 @@ test('a narrow one-column bubble uses its available width for English', async ()
     if (data[i] + data[i + 1] + data[i + 2] < 180) { left = Math.min(left, x); right = Math.max(right, x); }
   }
   assert.ok(right - left >= 60, `translation uses at least 60 px of the 140 px bubble: ${right - left}`);
-  // HEAD's thin scaled strip drew 1189 dark pixels here. Whole words at size 18 draw about 1785 (hyphenating at size 27
-  // drew about 4353, but the owner chose whole words over size).
-  const drawn = await ink(out.buffer, [750, 1040, 850, 1360]);
-  assert.ok(drawn > 1500, `readable lettering fills that width rather than a thin scaled strip: ${drawn}`);
+  // The old renderer shrank this into a thin scaled strip. Whole words now fit at a readable size (the owner chose whole
+  // words over a larger hyphenated size). Checked through the report, not an ink count: on macOS Pango draws one fallback
+  // face whatever font it is given, so ink counts measured there don't hold for Comic Neue (19 px, 1055 dark px in Alpine).
+  assert.equal(report[0]?.outcome, 'fit', 'readable lettering fills that width rather than a thin scaled strip');
+  assert.ok((report[0]?.glyphPx ?? 0) >= 17, `glyph size ${report[0]?.glyphPx}`);
 });
 
 test('padded large lettering does not force English into a scaled strip', async () => {
@@ -316,7 +322,7 @@ test('padded large lettering does not force English into a scaled strip', async 
     <rect width="1600" height="2400" fill="#bbb"/>
     <ellipse cx="800" cy="1200" rx="150" ry="340" fill="white" stroke="black" stroke-width="1"/>${blocks}</svg>`)).png().toBuffer();
   const out = await renderPage(before, [region({ box: [674, 904, 936, 1496], letter: 180,
-    text: 'I absolutely refuse to accept this nonsense!' })], 'en', NO_FONTS);
+    text: 'I absolutely refuse to accept this nonsense!' })], 'en', FIXTURE_FONTS);
   const { data, info } = await sharp(out.buffer).removeAlpha().raw().toBuffer({ resolveWithObject: true });
   const bands: number[] = [];
   let height = 0;
@@ -343,7 +349,7 @@ test('ordinary words stay whole when they fit at a readable size', async () => {
   for (const [w, h] of [[119, 301], [153, 153], [169, 108]]) {
     const fit = await renderer.chooseTextFit(w, h, 82, false, async (size, wrap) => {
       const { info } = await sharp({ text: { text: sentence, font: `Comic Neue, Noto Sans, Noto Sans SC Bold ${size}`,
-        width: w, dpi: 72, align: 'centre', wrap, rgba: true } }).png().toBuffer({ resolveWithObject: true });
+        fontfile: path.join(FIXTURE_FONTS, 'ComicNeue-Bold.ttf'), width: w, dpi: 72, align: 'centre', wrap, rgba: true } }).png().toBuffer({ resolveWithObject: true });
       return { width: info.width, height: info.height };
     });
     assert.equal(fit.wrap, 'word', `ordinary words stay whole in the tight bubble's ${w} × ${h} room`);
