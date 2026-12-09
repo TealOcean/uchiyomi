@@ -83,8 +83,8 @@ def test_root_must_be_absolute(root):
         load_config(env(VISION_ROOT=root))
 
 
-# Modules the front end imports; grows with Task 4 (vhelper.front).
-FRONT_MODULES = ["vhelper.config", "vhelper.frames"]
+# Every module the front end imports.
+FRONT_MODULES = ["vhelper.config", "vhelper.frames", "vhelper.front", "vhelper.pages", "vhelper.lifecycle"]
 
 
 def test_no_torch_import():

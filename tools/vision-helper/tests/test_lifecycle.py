@@ -1,0 +1,388 @@
+"""Model-worker lifecycle and the page dispatcher, with fake workers on real Unix sockets."""
+
+import sys
+import threading
+
+import pytest
+
+from fakes import (Launcher, Script, bubble_page, config, make_root, remove_root, wait_until)
+from vhelper.lifecycle import Lifecycle, WorkerFailed
+from vhelper.pages import Dispatcher, PageStore, QueueFull, Unavailable
+
+
+@pytest.fixture
+def root():
+    path = make_root()
+    yield path
+    remove_root(path)
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def build(root, script=None, **overrides):
+    script = script or Script()
+    launcher = Launcher(script)
+    cfg = config(root, **overrides)
+    lifecycle = Lifecycle(cfg, launcher, connect_timeout=5, op_timeout=10)
+    store = PageStore(clock=Clock())
+    dispatcher = Dispatcher(lifecycle, store)
+    dispatcher.start()
+    return script, launcher, lifecycle, store, dispatcher
+
+
+@pytest.fixture
+def parts(root, request):
+    built = []
+
+    def make(**overrides):
+        built.append(build(root, **overrides))
+        return built[-1]
+    yield make
+    for _, _, lifecycle, _, dispatcher in built:
+        dispatcher.close()
+        lifecycle.stop()
+
+
+def ops(script, op=None):
+    return [item for item in script.ops if op is None or item[1] == op]
+
+
+def test_launch_argv_and_env(root, parts):
+    script, launcher, lifecycle, _, _ = parts()
+    assert lifecycle.state() == "idle" and launcher.calls == []
+    lifecycle.ensure_worker()
+    ((argv, env),) = launcher.calls
+    assert argv == [sys.executable, "-m", "vhelper.worker", "--socket", str(root / "run" / "worker.sock"),
+                    "--idle-s", "30.0"]
+    assert env["VISION_BENCH_ROOT"] == str(root) and env["HF_HUB_OFFLINE"] == "1"
+    assert "VISION_KEY" not in env
+    assert lifecycle.state() == "started" and lifecycle.loaded_at is not None
+    assert (root / "run").stat().st_mode & 0o777 == 0o700
+    lifecycle.ensure_worker()
+    assert len(launcher.calls) == 1
+
+
+def test_two_steps(parts):
+    script, launcher, _, store, dispatcher = parts()
+    page = dispatcher.read("ja", b"image")
+    assert (page["width"], page["height"]) == (300, 200)
+    assert [r["id"] for r in page["regions"]] == ["r0", "r1"]
+    entry = store.get(page["page_id"])
+    assert entry.done.wait(5)
+    assert entry.patches == [{"region_id": "r1", "x": 150, "y": 10, "w": 50, "h": 90,
+                              "png": b"\x89PNG-fake-patch-bytes"}]
+    assert wait_until(lambda: ops(script, "drop"))
+    assert [op for _, op, _ in ops(script) if op != "stats"] == ["read", "clean", "drop"]
+    assert len(launcher.calls) == 1 and dispatcher.pages_served == 1
+
+
+def test_empty_page(parts):
+    script, _, _, store, dispatcher = parts()
+    script.regions = list
+    page = dispatcher.read("ja", b"image")
+    assert page["regions"] == []
+    entry = store.get(page["page_id"])
+    assert entry.done.is_set() and entry.patches == []  # Ready at once.
+    assert wait_until(lambda: ops(script, "drop"))
+    assert ops(script, "clean") == []
+
+
+def test_page_without_captions_not_cleaned(parts):
+    script, _, _, store, dispatcher = parts()
+    script.regions = bubble_page
+    page = dispatcher.read("ja", b"image")
+    assert store.get(page["page_id"]).patches == []
+    assert ops(script, "clean") == []
+
+
+def test_ordering(parts):
+    script, _, _, _, dispatcher = parts()
+    gate = script.gate("read")
+    results = {}
+    first = threading.Thread(target=lambda: results.setdefault("a", dispatcher.read("ja", b"a")))
+    first.start()
+    assert script.arrived["read"].wait(5)
+    second = threading.Thread(target=lambda: results.setdefault("b", dispatcher.read("ja", b"b")))
+    second.start()
+    assert wait_until(lambda: dispatcher.waiting == 2)
+    gate.set()
+    first.join(5), second.join(5)
+    a, b = results["a"]["page_id"], results["b"]["page_id"]
+    assert wait_until(lambda: len(ops(script, "clean")) == 2)
+    sequence = [(op, page) for _, op, page in ops(script) if op in ("read", "clean")]
+    # B's step 1 reaches the worker before A's step 2.
+    assert sequence == [("read", a), ("read", b), ("clean", a), ("clean", b)]
+
+
+def test_queue_full(parts):
+    script, _, _, _, dispatcher = parts()
+    gate = script.gate("read")
+    results, threads = [], []
+    for _ in range(8):
+        thread = threading.Thread(target=lambda: results.append(dispatcher.read("ja", b"x")))
+        thread.start()
+        threads.append(thread)
+    assert wait_until(lambda: dispatcher.waiting == 8)
+    with pytest.raises(QueueFull):
+        dispatcher.read("ja", b"x")
+    gate.set()
+    for thread in threads:
+        thread.join(5)
+    assert len(results) == 8
+    assert dispatcher.waiting == 0
+    dispatcher.read("ja", b"x")  # Room again.
+
+
+def test_reservation_released_on_failure(parts):
+    _, _, _, _, dispatcher = parts()
+    with pytest.raises(RuntimeError):
+        with dispatcher.reserve():
+            assert dispatcher.waiting == 1
+            raise RuntimeError("bad image")
+    assert dispatcher.waiting == 0
+
+
+def test_restart_cap(parts):
+    script, launcher, _, store, dispatcher = parts(restart_after_pages=2)
+    first = dispatcher.read("ja", b"1")
+    assert store.get(first["page_id"]).done.wait(5)
+    gate = script.gate("clean")
+    second = dispatcher.read("ja", b"2")  # Cap reached, but its step 2 is pending: no restart yet.
+    assert script.arrived["clean"].wait(5)
+    worker = launcher.processes[0]
+    assert worker.poll() is None
+    gate.set()
+    assert store.get(second["page_id"]).done.wait(5)
+    assert store.get(second["page_id"]).patches  # Delivered by the first worker.
+    assert wait_until(lambda: worker.poll() is not None)
+    assert worker.terminated
+    assert all(number == 1 for number, _, _ in ops(script))
+    third = dispatcher.read("ja", b"3")
+    assert store.get(third["page_id"]).done.wait(5)
+    assert len(launcher.calls) == 2 and ops(script, "read")[-1][0] == 2
+    assert first["page_id"] != second["page_id"] != third["page_id"]
+
+
+def test_memory_guard(parts):
+    script, launcher, _, store, dispatcher = parts(max_gb=10.0)
+    script.footprint_gb = 10.5
+    page = dispatcher.read("ja", b"1")
+    assert store.get(page["page_id"]).done.wait(5)
+    assert store.get(page["page_id"]).patches  # The current page finishes first.
+    assert wait_until(lambda: launcher.processes[0].poll() is not None)
+    script.footprint_gb = 1.0
+    dispatcher.read("ja", b"2")
+    assert len(launcher.calls) == 2
+
+
+def test_memory_unknown_is_not_over(parts):
+    script, launcher, lifecycle, store, dispatcher = parts(max_gb=10.0)
+    script.footprint_gb = None
+    for number in range(3):
+        page = dispatcher.read("ja", str(number).encode())
+        assert store.get(page["page_id"]).done.wait(5)
+    assert wait_until(lambda: len(ops(script, "drop")) == 3)
+    assert len(launcher.calls) == 1 and lifecycle.state() == "started"
+    assert lifecycle.footprint_gb is None
+
+
+def test_unload_waits(parts):
+    script, launcher, lifecycle, store, dispatcher = parts()
+    gate = script.gate("clean")
+    page = dispatcher.read("ja", b"1")
+    assert script.arrived["clean"].wait(5)
+    done = threading.Event()
+    threading.Thread(target=lambda: (dispatcher.unload(), done.set()), daemon=True).start()
+    assert not done.wait(0.3)
+    assert lifecycle.state() == "started"
+    gate.set()
+    assert done.wait(5)
+    assert store.get(page["page_id"]).patches  # Delivered.
+    assert lifecycle.state() == "idle" and launcher.processes[0].terminated
+    dispatcher.read("ja", b"2")  # A new page starts the worker again.
+    assert len(launcher.calls) == 2
+
+
+def test_double_unload_mid_clean(parts):
+    script, launcher, lifecycle, store, dispatcher = parts()
+    gate = script.gate("clean")
+    page = dispatcher.read("ja", b"1")
+    assert script.arrived["clean"].wait(5)
+    finished = []
+    threads = [threading.Thread(target=lambda: finished.append(dispatcher.unload())) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    assert wait_until(lambda: dispatcher.unloads_waiting == 2)
+    gate.set()
+    for thread in threads:
+        thread.join(5)
+    assert finished == [True, True]
+    entry = store.get(page["page_id"])
+    assert entry.done.is_set() and entry.patches  # Review Focus 3: still delivered.
+    assert lifecycle.state() == "idle" and len(launcher.calls) == 1
+
+
+def test_unload_when_idle(parts):
+    _, launcher, lifecycle, _, dispatcher = parts()
+    assert dispatcher.unload() is True
+    assert launcher.calls == [] and lifecycle.state() == "idle"
+
+
+def test_worker_crash(parts):
+    script, launcher, lifecycle, _, dispatcher = parts()
+    script.crash_on = {"read"}
+    with pytest.raises(Unavailable):
+        dispatcher.read("ja", b"1")
+    assert wait_until(lambda: lifecycle.state() == "idle")
+    script.crash_on = set()
+    page = dispatcher.read("ja", b"2")
+    assert page["regions"] and len(launcher.calls) == 2
+
+
+def test_worker_crash_mid_clean_drops_page(parts):
+    script, launcher, _, store, dispatcher = parts()
+    script.crash_on = {"clean"}
+    page = dispatcher.read("ja", b"1")
+    assert wait_until(lambda: store.get(page["page_id"]) is None)  # Step 2 then answers 404.
+    script.crash_on = set()
+    dispatcher.read("ja", b"2")
+    assert len(launcher.calls) == 2
+
+
+def test_worker_error_reply_is_unavailable(parts):
+    script, _, lifecycle, _, dispatcher = parts()
+    original = script.handle
+
+    def failing(number, header, body):
+        if header.get("op") == "read":
+            return {"error": "RuntimeError"}, b""
+        return original(number, header, body)
+    script.handle = failing
+    with pytest.raises(Unavailable):
+        dispatcher.read("ja", b"1")
+    assert lifecycle.state() == "started"  # A worker that answered is still usable.
+
+
+def test_idle_exit_noticed(parts):
+    script, launcher, lifecycle, store, dispatcher = parts(idle_s=0.3)
+    page = dispatcher.read("ja", b"1")
+    assert store.get(page["page_id"]).done.wait(5)
+    assert lifecycle.state() == "started"
+    assert wait_until(lambda: lifecycle.state() == "idle")  # The worker exited on its own timer.
+    assert launcher.processes[0].returncode == 0
+    page = dispatcher.read("ja", b"2")  # No error: a fresh worker.
+    assert page["regions"] and len(launcher.calls) == 2
+
+
+def test_launch_failure_is_unavailable(root):
+    def launch(argv, env):
+        raise OSError("cannot start")
+    lifecycle = Lifecycle(config(root), launch, connect_timeout=1, op_timeout=1)
+    dispatcher = Dispatcher(lifecycle, PageStore())
+    dispatcher.start()
+    try:
+        with pytest.raises(Unavailable):
+            dispatcher.read("ja", b"1")
+        assert lifecycle.state() == "idle"
+    finally:
+        dispatcher.close()
+
+
+def test_worker_that_never_listens(root):
+    class Silent:
+        returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = -15
+
+        kill = terminate
+
+        def wait(self, timeout=None):
+            return self.returncode
+    process = Silent()
+    lifecycle = Lifecycle(config(root), lambda argv, env: process, connect_timeout=0.3, op_timeout=1)
+    with pytest.raises(WorkerFailed):
+        lifecycle.ensure_worker()
+    assert process.returncode == -15 and lifecycle.state() == "idle"
+
+
+# The page store on its own.
+
+def test_store_retention():
+    clock = Clock()
+    store = PageStore(clock=clock)
+    store.add("a")
+    store.finish("a", [])
+    clock.now += 599
+    assert store.get("a") is not None
+    clock.now += 2
+    assert store.get("a") is None
+
+
+def test_store_pending_never_expires_by_time():
+    clock = Clock()
+    store = PageStore(clock=clock)
+    store.add("a")
+    clock.now += 10_000
+    assert store.get("a") is not None
+
+
+def test_store_capacity_drops_oldest():
+    store = PageStore(clock=Clock())
+    for number in range(17):
+        store.add(f"p{number}")
+    assert store.get("p0") is None
+    assert all(store.get(f"p{number}") is not None for number in range(1, 17))
+
+
+def test_store_finish_after_drop_is_ignored():
+    store = PageStore(clock=Clock())
+    store.add("a")
+    store.fail("a")
+    store.finish("a", [])
+    assert store.get("a") is None
+
+
+def test_idle_exit_race_retried_once(parts):
+    script, launcher, _, _, dispatcher = parts()
+    dispatcher.read("ja", b"1")
+    script.exit_once = {"read"}  # The worker's timer fires just as the next read arrives: it exits with status 0.
+    page = dispatcher.read("ja", b"2")
+    assert page["regions"] and len(launcher.calls) == 2
+    assert launcher.processes[0].returncode == 0
+
+
+def test_crash_on_fresh_worker_not_retried(parts):
+    script, launcher, _, _, dispatcher = parts()
+    script.exit_once = {"read"}  # Even a clean exit is not retried on a worker started for this very op.
+    with pytest.raises(Unavailable):
+        dispatcher.read("ja", b"1")
+    assert len(launcher.calls) == 1
+
+
+def test_unload_waits_for_queued_clean(parts):
+    script, launcher, lifecycle, store, dispatcher = parts()
+    gate = script.gate("read")
+    result = {}
+    reader = threading.Thread(target=lambda: result.setdefault("page", dispatcher.read("ja", b"1")))
+    reader.start()
+    assert script.arrived["read"].wait(5)
+    unloaded = threading.Event()
+    threading.Thread(target=lambda: (dispatcher.unload(), unloaded.set()), daemon=True).start()
+    assert wait_until(lambda: dispatcher.unloads_waiting == 1)
+    gate.set()  # The page's step 2 is queued only now, after the unload: it still goes first.
+    reader.join(5)
+    assert unloaded.wait(5)
+    entry = store.get(result["page"]["page_id"])
+    assert entry is not None and entry.done.is_set() and entry.patches
+    assert [op for _, op, _ in ops(script) if op in ("read", "clean")] == ["read", "clean"]
+    assert lifecycle.state() == "idle" and len(launcher.calls) == 1
