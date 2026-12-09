@@ -76,7 +76,7 @@ export async function translatePage(bookId: string, pageNo: number, lang: string
       ans = await e.model.chat(systemPrompt(lang), pageText(bubbles, ctx, false), answerSchema(bubbles.length));
     }
     const parsed = parseAnswer(ans.text, bubbles.length);
-    regions = bubbles.map((bb, i) => ({ box: bb.box, source: bb.text, text: parsed.lines[i], letter: median(bb.lines.map((l) => Math.min(l[2] - l[0], l[3] - l[1]))) }));
+    regions = bubbles.map((bb, i) => ({ box: bb.box, lines: bb.lines, source: bb.text, text: parsed.lines[i], letter: median(bb.lines.map((l) => Math.min(l[2] - l[0], l[3] - l[1]))) }));
     // A name keeps the spelling it was first given in this series: the next pages are told it.
     for (const n of parsed.names) {
       await q(`INSERT INTO translate_names (series_id, lang, source, target) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,

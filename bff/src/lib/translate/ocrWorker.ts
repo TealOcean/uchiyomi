@@ -33,7 +33,7 @@ let det: Session;
 let modelDir = '';
 const recs = new Map<'main' | 'ko', { s: Session; chars: string[] }>();
 
-async function init(dir: string, threads: number) {
+export async function init(dir: string, threads: number) {
   modelDir = dir;
   ort = await import(pathToFileURL(path.join(dir, 'ort', 'ort.node.min.mjs')).href);
   ort.env.wasm.numThreads = threads;
@@ -56,7 +56,7 @@ async function rec(kind: 'main' | 'ko') {
 const raw3 = (width: number, height: number) => ({ raw: { width, height, channels: 3 as const } });
 
 /** Text lines of one tile (an RGB buffer) in the tile's own coordinates. */
-async function readTile(rgb: Buffer, W: number, H: number, kind: 'main' | 'ko'): Promise<OcrLine[]> {
+async function readTile(rgb: Buffer, W: number, H: number, kind: 'main' | 'ko'): Promise<{ lines: OcrLine[]; dropped: OcrLine[] }> {
   const { w, h } = detSize(W, H);
   const px = await sharp(rgb, raw3(W, H)).resize(w, h, { fit: 'fill' }).raw().toBuffer();
   const out = await det.run({ [det.inputNames[0]]: new ort.Tensor('float32', bgrPlanes(px, w, h), [1, 3, h, w]) });
@@ -75,6 +75,7 @@ async function readTile(rgb: Buffer, W: number, H: number, kind: 'main' | 'ko'):
   const r = await rec(kind);
   const order = crops.map((_, i) => i).sort((a, b) => crops[a].w - crops[b].w);
   const lines: OcrLine[] = [];
+  const dropped: OcrLine[] = [];
   for (let s = 0; s < order.length; s += REC_BATCH) {
     const batch = order.slice(s, s + REC_BATCH).map((i) => crops[i]);
     const { data, width } = recBatch(batch);
@@ -83,11 +84,11 @@ async function readTile(rgb: Buffer, W: number, H: number, kind: 'main' | 'ko'):
     const [, T, C] = t.dims;
     ctcDecode(t.data, batch.length, T, C, r.chars).forEach((res, k) => {
       const c = batch[k];
-      if (res.text.trim() && res.score >= MIN_SCORE) lines.push({ box: [c.b.x0, c.b.y0, c.b.x1, c.b.y1], text: res.text, score: res.score, tall: c.tall,
+      if (res.text.trim()) (res.score >= MIN_SCORE ? lines : dropped).push({ box: [c.b.x0, c.b.y0, c.b.x1, c.b.y1], text: res.text, score: res.score, tall: c.tall,
         ...(c.b.contentBox ? { contentBox: c.b.contentBox } : {}) });
     });
   }
-  return lines;
+  return { lines, dropped };
 }
 
 const iou = (a: OcrLine['box'], b: OcrLine['box']) => {
@@ -97,10 +98,10 @@ const iou = (a: OcrLine['box'], b: OcrLine['box']) => {
 };
 
 /** Every text line of a page, in the page's own pixel coordinates. */
-export async function readPage(bytes: Buffer, lang: string): Promise<{ lines: OcrLine[]; width: number; height: number }> {
+export async function readPage(bytes: Buffer, lang: string): Promise<{ lines: OcrLine[]; width: number; height: number; dropped: { text: string; score: number }[] }> {
   const meta = await sharp(bytes).metadata();
   const width = meta.width ?? 0, height = meta.height ?? 0;
-  if (!width || !height) return { lines: [], width, height };
+  if (!width || !height) return { lines: [], width, height, dropped: [] };
   // A page is scaled to OCR_MAX_SIDE on its long side, as RapidOCR does. A webtoon strip (more than STRIP times taller
   // than wide) keeps its width instead and is read in tiles: shrunk to 2,000 px tall, its text would be a few pixels high.
   const strip = height / width > STRIP;
@@ -109,21 +110,27 @@ export async function readPage(bytes: Buffer, lang: string): Promise<{ lines: Oc
   const rgb = await sharp(bytes).removeAlpha().toColourspace('srgb').resize(W, H, { fit: 'fill' }).raw().toBuffer();
   const kind = lang === 'ko' ? 'ko' : 'main';
   const all: OcrLine[] = [];
+  const dropped: OcrLine[] = [];
   for (let top = 0; ; top += TILE - OVERLAP) {
     const th = Math.min(TILE, H - top);
     const tile = th === H ? rgb : rgb.subarray(top * W * 3, (top + th) * W * 3);
-    for (const l of await readTile(Buffer.from(tile), W, th, kind)) {
-      const box: OcrLine['box'] = [l.box[0], l.box[1] + top, l.box[2], l.box[3] + top];
-      const contentBox: OcrLine['contentBox'] = l.contentBox ? [l.contentBox[0], l.contentBox[1] + top, l.contentBox[2], l.contentBox[3] + top] : undefined;
-      const dup = all.findIndex((o) => iou(o.box, box) > 0.5);
-      if (dup === -1) all.push({ ...l, box, ...(contentBox ? { contentBox } : {}) });
-      else if (l.score > all[dup].score) all[dup] = { ...l, box, ...(contentBox ? { contentBox } : {}) };
+    const tileText = await readTile(Buffer.from(tile), W, th, kind);
+    // Retain boxes internally so overlapping tiles deduplicate dropped lines just like accepted lines.
+    for (const [source, target] of [[tileText.lines, all], [tileText.dropped, dropped]]) {
+      for (const l of source) {
+        const box: OcrLine['box'] = [l.box[0], l.box[1] + top, l.box[2], l.box[3] + top];
+        const contentBox: OcrLine['contentBox'] = l.contentBox ? [l.contentBox[0], l.contentBox[1] + top, l.contentBox[2], l.contentBox[3] + top] : undefined;
+        const dup = target.findIndex((o) => iou(o.box, box) > 0.5);
+        if (dup === -1) target.push({ ...l, box, ...(contentBox ? { contentBox } : {}) });
+        else if (l.score > target[dup].score) target[dup] = { ...l, box, ...(contentBox ? { contentBox } : {}) };
+      }
     }
     if (top + th >= H) break;
   }
   const inv = 1 / scale;
   return {
     width, height,
+    dropped: dropped.map(({ text, score }) => ({ text, score })),
     lines: all.map((l) => ({ ...l, box: l.box.map((v) => Math.round(v * inv)) as OcrLine['box'],
       ...(l.contentBox ? { contentBox: l.contentBox.map((v) => Math.round(v * inv)) as OcrLine['box'] } : {}) })),
   };

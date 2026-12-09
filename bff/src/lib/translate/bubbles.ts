@@ -24,10 +24,11 @@ const median = (v: number[]) => { const s = [...v].sort((a, b) => a - b); return
  * in the page's reading order: bands down the page, and within a band right to left for Japanese, else left to right.
  */
 export function bubblesOf(lines: OcrLine[], lang: string): Bubble[] {
-  const L = lines.filter((l) => l.text.trim());
+  const L = lines.filter((l) => l.text.trim()
+    && !(base(lang) === 'ja' && l.score < 0.7 && /^[a-z]+$/i.test(l.text.replace(/[\s\p{P}]/gu, ''))));
   if (!L.length) return [];
   const thick = median(L.map((l) => Math.min(l.box[2] - l.box[0], l.box[3] - l.box[1]))) || 10;
-  const pad = thick * 0.9;
+  const pad = thick * 0.6;
   const parent = L.map((_, i) => i);
   const find = (i: number): number => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
   for (let i = 0; i < L.length; i++) {

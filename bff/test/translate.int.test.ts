@@ -202,7 +202,7 @@ test('a chapter is translated from the reader\'s page on, and the reader is told
   assert.equal(st.pending, 0);
   const row = (await q(`SELECT engine, status, regions FROM page_translations WHERE book_id = $1 AND page = 2`, [A]))[0];
   assert.equal(row.engine, 'small-v1', 'the model size and the pipeline version');
-  assert.deepEqual(row.regions, [{ box: [20, 20, 200, 44], source: '笛子!', text: 'Line 1', letter: 24 }]);
+  assert.deepEqual(row.regions, [{ box: [20, 20, 200, 44], lines: [[20, 20, 200, 44]], source: '笛子!', text: 'Line 1', letter: 24 }]);
 });
 
 test('the newest ask goes first: the chapter opened now jumps the one before', { skip }, async () => {
