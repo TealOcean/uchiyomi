@@ -492,3 +492,19 @@ def test_dispatcher_that_never_answers_is_503(running, monkeypatch):
     fe.op_timeout, fe.connect_timeout = 0.2, 0.1
     monkeypatch.setattr(fe.dispatcher, "submit", lambda ticket, lang, body: Future())
     assert post_page(fe)[0] == 503
+
+
+@pytest.mark.parametrize("sent", [b"GET /v1/health HTTP/1.1\r\n",
+                                  b"POST /v1/pages?lang=ja HTTP/1.1\r\nContent-Length: 1000\r\n"])
+def test_client_reset_is_one_log_line(running, caplog, capfd, sent):
+    caplog.set_level(logging.INFO)
+    fe, _, launcher, _ = running()
+    client = socket.create_connection(fe.http_address, timeout=10)
+    client.sendall(sent)
+    time.sleep(0.2)
+    client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\x01\x00\x00\x00\x00\x00\x00\x00")  # Close with RST.
+    client.close()
+    assert wait_until(lambda: any("connection reset" in r.getMessage() for r in caplog.records))
+    assert "Traceback" not in capfd.readouterr().err
+    assert launcher.calls == []
+    assert request(fe, "GET", "/v1/health")[0] == 200

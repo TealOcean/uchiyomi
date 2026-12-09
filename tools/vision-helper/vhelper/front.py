@@ -45,6 +45,7 @@ import socket
 import socketserver
 import stat
 import struct
+import sys
 import threading
 import time
 from urllib.parse import parse_qs
@@ -158,6 +159,13 @@ class _Server(ThreadingHTTPServer):
         # HTTPServer's own version looks the address up in reverse DNS, which can stall on a LAN without it.
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
+
+    def handle_error(self, request, client_address):
+        # A client that drops its connection mid-request is routine: one line, not socketserver's traceback.
+        if isinstance(sys.exc_info()[1], ConnectionError):
+            log.info("connection reset by the client")
+            return
+        super().handle_error(request, client_address)
 
 
 class _Handler(BaseHTTPRequestHandler):
