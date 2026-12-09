@@ -212,6 +212,15 @@ of the 136 boxed groups that get a bubble covering ≥ 90% of their source; capt
 stylized, the 3 PaddleOCR missed); share of F sound effects classed onomatopoeia and of F captions wrongly classed
 onomatopoeia; noise false finds.
 
+**Results and decision (2026-12-09).** Step 5 ran (CoreML 1.72 s/page, 8.8 GB; PyTorch MPS 0.95 s/page, 5.5 GB on
+all 423 pages, identical scores). A retest on the 20-page set (Python 3.14, rfdetr 1.13.1, coremltools 9.1.dev1)
+added compiled PyTorch and direct Core ML exports: fp32 routes match the rfdetr 1.7.0 detections exactly
+(compiled PyTorch 0.88 s/page, 4.4 GB; Core ML on CPU and GPU 0.90 s/page, 5.0 GB), fp16 routes are ~15% faster but
+change detections, and allowing the Neural Engine is slower (1.25 s/page). **Owner's decision:** the layout model runs
+as compiled PyTorch fp32 (`torch-mps-compiled`) by default, with direct Core ML fp32 (`coreml-gpu-fp32`) as a
+Mac-only option behind a setting. No fp16 route and no ONNX route. Task 6 times both fp32 routes, idle and with oMLX
+busy; numbers are in the private results.
+
 ### Task 4: Readers
 
 **Files:**
@@ -290,7 +299,7 @@ mean CER, errors; ms per crop batched and single; load time; peak memory.
 - Test: `tools/vision-bench/tests/test_chain.py`
 
 **Interfaces:**
-- Consumes: Task 3's layout runner, Task 4's `readers.get(name)`, Task 5's `caption_mask`/`tier` and LaMa.
+- Consumes: Task 3's layout runner (both owner-chosen fp32 routes: `torch-mps-compiled`, default, and `coreml-gpu-fp32`, Mac-only setting), Task 4's `readers.get(name)`, Task 5's `caption_mask`/`tier` and LaMa.
 - Produces: `serve_app.build(reader: str, idle_s: int) -> ray.serve.Application`: deployments `layout`, `reader`,
   `lama`, each `min_replicas=0`, `max_replicas=1`, `initial_replicas=0`, `downscale_to_zero_delay_s=idle_s`, and a
   `page` ingress that runs layout → reader on every text region outside sound effects → cleanup on captions on art.
