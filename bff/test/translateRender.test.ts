@@ -300,6 +300,20 @@ test('boxed text keeps short words whole', async () => {
   assert.ok(entry.textRect[3] - entry.textRect[1] <= entry.room[1]);
 });
 
+test('boxed text with room to spare is set above the floor', async () => {
+  // Growth doubles its steps, so the box it settles on can hold larger lettering than the floor it was tested at.
+  const before = await svgPage('<rect x="194" y="144" width="12" height="12" fill="black"/>');
+  const report: GroupReport[] = [];
+  await renderPage(before, [region({ box: [190, 140, 210, 160], letter: 30,
+    text: 'We need to get him to the hospital right now.' })], 'en', FIXTURE_FONTS, report);
+  const entry = report[0];
+  assert.equal(entry.outcome, 'boxed');
+  assert.ok((entry.size ?? 0) > renderer.sizeFloor(400, 300), `size ${entry.size}`);
+  assert.equal(entry.wrap, 'word');
+  assert.ok(entry.room && entry.textRect);
+  assert.ok(entry.textRect[2] - entry.textRect[0] <= entry.room[0] && entry.textRect[3] - entry.textRect[1] <= entry.room[1]);
+});
+
 test('a box hemmed in by neighbours still covers its source and draws at the floor', async () => {
   const source: Region['box'] = [690, 980, 730, 1020];
   // Empty translations still obstruct growth, without becoming drawn groups or masks.

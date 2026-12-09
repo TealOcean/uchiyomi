@@ -519,6 +519,12 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
         }
       }
       if (!chosen?.t.fits) chosen = await measureArea([...room], cjk ? 'char' : 'word-char');
+      else {
+        // Growth only asks whether whole words fit at the floor. In the box it settled on, set the text as large as it
+        // fits, never under the floor and never changing the box (its neighbours were checked for this box).
+        const refit = await measureArea(chosen.area);
+        if (refit?.t.fits && refit.t.size >= floor) chosen = refit;
+      }
     }
     if (!chosen) continue;
     const { area, t } = chosen;
