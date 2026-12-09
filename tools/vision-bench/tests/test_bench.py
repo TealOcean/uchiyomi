@@ -114,3 +114,19 @@ def test_wrapper_keeps_models_offline_and_explicit_fetch_online(wrapper, module,
     result = subprocess.run(["bash", str(SCRIPT), module, "--help"], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert (root / "offline").read_text() == offline
+
+
+def test_wrapper_pins_ray_home_write_guards(wrapper):
+    _, root, env = wrapper
+    uv = Path(env['PATH'].split(os.pathsep)[0]) / 'uv'
+    uv.write_text('#!/usr/bin/env python3\nimport json, os, pathlib\n'
+                  'root = pathlib.Path(os.environ["VISION_BENCH_ROOT"])\n'
+                  '(root / "ray-env.json").write_text(json.dumps({k: os.environ.get(k) for k in '
+                  '["RAY_AUTH_MODE", "RAY_USAGE_STATS_ENABLED", "RAY_USAGE_STATS_CONFIG_PATH", "RAY_TMPDIR"]}))\n')
+    result = subprocess.run(['bash', str(SCRIPT), 'ray_probe'], env=env,
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    values = json.loads((root / 'ray-env.json').read_text())
+    assert values['RAY_AUTH_MODE'] == 'disabled'
+    assert values['RAY_USAGE_STATS_ENABLED'] == '0'
+    assert values['RAY_USAGE_STATS_CONFIG_PATH'] == str(Path(values['RAY_TMPDIR']) / 'usage-config.json')

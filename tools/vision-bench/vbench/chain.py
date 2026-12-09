@@ -215,14 +215,17 @@ def run(pages, out, reader, idle_s, load, route, cold_repeats=3):
             if client:
                 client.stop()
         finally:
-            if ray is not None:
+            # Receiving start_ray's result proves this call owns the instance.
+            if ray is not None and ray.is_initialized():
                 try:
                     update_ports(ray, root)
                 finally:
                     try:
-                        serve.shutdown()
+                        if ray.is_initialized():
+                            serve.shutdown()
                     finally:
-                        ray.shutdown()
+                        if ray.is_initialized():
+                            ray.shutdown()
 
 
 def main():

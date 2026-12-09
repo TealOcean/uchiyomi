@@ -31,6 +31,9 @@ It restores the prior existence of `$HOME/.ray` on exit, including a failing run
 Ray runners pass `_temp_dir=$RAY_TMPDIR` and record their TCP ports, one integer
 per line; cleanup reads both `$VISION_BENCH_ROOT/ports.txt` and `$RAY_TMPDIR/ports.txt`.
 The chain runs with Ray's dashboard and usage stats off and no Serve HTTP proxy; ports go in `$RAY_TMPDIR/ports.txt`.
+The kit explicitly disables Ray token authentication to avoid a home token file.
+The controller can run `bench.sh ray_probe` for listener, descendant and home-entry
+checks through startup and shutdown, with no app or models loaded.
 
 Remote reader runs require `BENCH_LLM_URL`, `BENCH_LLM_KEY` and
 `BENCH_LLM_MODEL`; there is no default endpoint. Inputs, crops, labels, sheets and

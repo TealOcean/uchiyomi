@@ -16,8 +16,11 @@ def test_default_location_and_injected_base(tmp_path, monkeypatch):
     assert serve_app.ray_settings(tmp_path)['env']['RAY_TMPDIR'] == str(ray_temp.ray_temp_dir())
     monkeypatch.setenv('RAY_TMPDIR', str(temporary))
     config = serve_app.ray_settings(tmp_path)
-    for key in ('_temp_dir', '_plasma_directory', '_object_spilling_directory'):
-        assert config['init'][key] == str(temporary)
+    # Every Ray directory setting sits in the 0700 parent's ray/ child.
+    for key in ('_temp_dir', '_plasma_directory', 'object_spilling_directory'):
+        assert config['init'][key] == str(temporary / 'ray')
+    assert {k for k, v in config['init'].items() if isinstance(v, str) and v.startswith('/')} == {
+        '_temp_dir', '_plasma_directory', 'object_spilling_directory'}
     assert not temporary.exists()  # Settings are pure.
 
 
@@ -194,3 +197,13 @@ def test_cleanup_matches_second_root_process_with_path_boundaries(tmp_path, monk
     assert killed == [123]
     assert set(rows) == {124}
     assert not temporary.exists()  # Missing second roots are never created by cleanup.
+
+
+def test_parent_check_ignores_rays_world_writable_child(tmp_path):
+    from vbench import ray_temp
+    temporary = ray_temp.ray_temp_dir(tmp_path)
+    ray_temp.ensure_ray_temp(temporary)
+    child = temporary / 'ray'
+    child.mkdir()
+    os.chmod(child, 0o777)  # What Ray does to its own temp dir.
+    assert ray_temp.check_ray_temp(temporary) is True

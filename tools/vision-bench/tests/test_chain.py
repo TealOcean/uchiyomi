@@ -70,7 +70,7 @@ def test_ray_settings_guards(tmp_path):
     assert config['init']['_node_ip_address'] == '127.0.0.1'
     assert config['init']['dashboard_host'] == '127.0.0.1'
     assert config['init']['address'] == 'local'
-    assert config['init']['_temp_dir'] == config['env']['RAY_TMPDIR']
+    assert config['init']['_temp_dir'] == str(Path(config['env']['RAY_TMPDIR']) / 'ray')
     assert config['serve']['proxy_location'] == 'Disabled'
 
 
@@ -80,7 +80,7 @@ def test_socket_guard_length_and_refusal_before_ray_import(tmp_path, monkeypatch
     temporary = tmp_path / ('x' * 100)
     monkeypatch.setenv('RAY_TMPDIR', str(temporary))
     config = serve_app.ray_settings(root)
-    expected = temporary / f'session_2000-01-01_00-00-00_000000_{__import__("os").getpid()}' / 'sockets/plasma_store'
+    expected = temporary / 'ray' / f'session_2000-01-01_00-00-00_000000_{__import__("os").getpid()}' / 'sockets/plasma_store'
     assert config['socket_bytes'] == len(str(expected).encode())
     original = builtins.__import__
     def guarded(name, *args, **kwargs):
@@ -368,7 +368,7 @@ def test_run_order_cold_repeats_and_finally(tmp_path, monkeypatch):
     handle = SimpleNamespace(remote=lambda path: events.append(('page', Path(path).name)) or Response())
     serve = SimpleNamespace(start=lambda **kw: events.append('serve.start'), run=lambda *a, **kw: handle,
                             shutdown=lambda: events.append('serve.shutdown'))
-    ray = SimpleNamespace(shutdown=lambda: events.append('ray.shutdown'))
+    ray = SimpleNamespace(is_initialized=lambda: True, shutdown=lambda: events.append('ray.shutdown'))
     monkeypatch.setattr(chain, 'start_ray', lambda root: (ray, serve))
     monkeypatch.setattr(chain, 'build', lambda *args: object())
     monkeypatch.setattr(chain, 'update_ports', lambda ray, root: None)
@@ -399,7 +399,7 @@ def test_run_translation_load_covers_pages_idle_and_cold(tmp_path, monkeypatch):
     class Response:
         def result(self): return dict(layout_s=0., read_s=0., clean_s=0., n_text=0, n_captions=0, tiers={})
     handle = SimpleNamespace(remote=lambda path: events.append('page') or Response())
-    ray = SimpleNamespace(shutdown=lambda: events.append('ray.shutdown'))
+    ray = SimpleNamespace(is_initialized=lambda: True, shutdown=lambda: events.append('ray.shutdown'))
     serve = SimpleNamespace(run=lambda *a, **kw: handle, shutdown=lambda: events.append('serve.shutdown'))
     monkeypatch.setattr(chain, 'start_ray', lambda root: (ray, serve))
     monkeypatch.setattr(chain, 'build', lambda *args: object())
@@ -473,7 +473,8 @@ def test_start_ray_prepares_private_folder_before_fake_init(tmp_path, monkeypatc
         assert (temporary / '.vision-bench-ray').is_file()
         events.append('init')
     serve = SimpleNamespace(start=lambda **kw: events.append('serve'), shutdown=lambda: None)
-    ray = SimpleNamespace(init=init, is_initialized=lambda: False, shutdown=lambda: None, serve=serve)
+    ray = SimpleNamespace(init=init, is_initialized=lambda: False, shutdown=lambda: None, serve=serve,
+        _raylet=SimpleNamespace(get_authentication_mode=lambda: 0, AuthenticationMode=SimpleNamespace(DISABLED=0)))
     monkeypatch.setitem(sys.modules, 'ray', ray)
     monkeypatch.setattr(serve_app, 'update_ports', lambda *args: None)
     monkeypatch.setenv('RAY_AUTH_MODE', 'disabled')

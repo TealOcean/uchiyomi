@@ -8,6 +8,7 @@ from typing import Literal, TYPE_CHECKING
 
 # Ray reads these at import time, including in replica workers.
 os.environ['RAY_USAGE_STATS_ENABLED'] = '0'
+os.environ['RAY_AUTH_MODE'] = 'disabled'
 os.environ['RAY_ENABLE_WINDOWS_OR_OSX_CLUSTER'] = '0'
 
 import numpy as np
@@ -30,13 +31,19 @@ def ray_settings(root) -> dict:
     A new session has no suffix collisions; plasma_store is longer than raylet.
     """
     temporary = ray_temp_dir()
+    # Ray chmods its own temp dir to 0777 (_private/node.py:805-807 ->
+    # _common/utils.py:611-629), so it gets a child of the 0700 marked parent;
+    # the parent alone carries the ownership checks.
+    sessions = temporary / 'ray'
     session = f'session_2000-01-01_00-00-00_000000_{os.getpid()}'
-    longest = temporary / session / 'sockets' / 'plasma_store'
+    longest = sessions / session / 'sockets' / 'plasma_store'
     return dict(env={'RAY_USAGE_STATS_ENABLED': '0', 'RAY_ENABLE_WINDOWS_OR_OSX_CLUSTER': '0',
+                     'RAY_AUTH_MODE': 'disabled',
+                     'RAY_USAGE_STATS_CONFIG_PATH': str(temporary / 'usage-config.json'),
                      'RAY_TMPDIR': str(temporary)},
                 init=dict(address='local', include_dashboard=False, dashboard_host='127.0.0.1',
-                          _node_ip_address='127.0.0.1', _temp_dir=str(temporary),
-                          _plasma_directory=str(temporary), _object_spilling_directory=str(temporary),
+                          _node_ip_address='127.0.0.1', _temp_dir=str(sessions),
+                          _plasma_directory=str(sessions), object_spilling_directory=str(sessions),
                           log_to_driver=False),
                 serve=dict(proxy_location='Disabled'), socket_bytes=len(os.fsencode(longest)))
 
@@ -94,9 +101,6 @@ def start_ray(root):
     config = ray_settings(root)
     if config['socket_bytes'] > 103:
         raise ValueError(f"Ray AF_UNIX socket path is {config['socket_bytes']} bytes; macOS limit is 103 bytes")
-    # Token auth can create ~/.ray; this chain must never create it itself.
-    if os.environ.get('RAY_AUTH_MODE', 'disabled').lower() != 'disabled':
-        raise ValueError('the local chain requires disabled RAY_AUTH_MODE to avoid creating a home token')
     ensure_ray_temp(config['env']['RAY_TMPDIR'])
     os.environ.update(config['env'])
     import ray
@@ -104,15 +108,27 @@ def start_ray(root):
 
     if ray.is_initialized():
         raise RuntimeError('chain requires its own local Ray instance')
+    # Ray caches this native setting at import; changing env after import is too late.
+    if ray._raylet.get_authentication_mode() != ray._raylet.AuthenticationMode.DISABLED:
+        raise RuntimeError('Ray authentication was cached before import guards; use a fresh process')
+    started = False
     try:
         ray.init(**config['init'])
+        started = True
         update_ports(ray, root)
         serve.start(**config['serve'])
-    except BaseException:
+    except BaseException as error:
         try:
-            serve.shutdown()
+            if started and ray.is_initialized():
+                serve.shutdown()
+        except BaseException as secondary:
+            error.add_note('Serve teardown failed: ' + type(secondary).__name__)
         finally:
-            ray.shutdown()
+            try:
+                if started and ray.is_initialized():
+                    ray.shutdown()
+            except BaseException as secondary:
+                error.add_note('Ray teardown failed: ' + type(secondary).__name__)
         raise
     return ray, serve
 
