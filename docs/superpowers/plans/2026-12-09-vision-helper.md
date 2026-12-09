@@ -223,7 +223,7 @@ Fastify, Postgres, sharp; web: Next.js); `node --test`.
 - [ ] **Step 2: Run, expect FAIL.**
 - [ ] **Step 3: Implement.** PyObjC `NSStatusBar` item, timer every 5 s reading the control socket; three icon
   variants (SF Symbols names in a constant); menu titles exactly `Status: <state>`, `Start`, `Stop`,
-  `Unload models now`, `Quit menu`. The PyObjC part is imported only in `main()`.
+  `Unload models now`, `Quit Uchi-Translate`. The PyObjC part is imported only in `main()`.
 - [ ] **Step 4: Run, expect PASS.**
 - [ ] **Step 5: Commit** `feat(vision-helper): menu bar status and control`.
 

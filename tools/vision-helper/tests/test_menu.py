@@ -30,7 +30,7 @@ def enabled(state):
 
 def test_items_titles_in_order():
     assert [title for title, _ in menu.items(IDLE)] == [
-        "Status: Idle", "Start", "Stop", "Unload models now", "Quit menu"]
+        "Status: Idle", "Start", "Stop", "Unload models now", "Quit Uchi-Translate"]
     assert menu.items(NOT_STARTED)[0][0] == "Status: Not Started"
 
 
@@ -39,7 +39,7 @@ def test_items_not_started():
     assert items["Start"] is True
     assert items["Stop"] is False
     assert items["Unload models now"] is False
-    assert items["Quit menu"] is True
+    assert items["Quit Uchi-Translate"] is True
 
 
 def test_items_idle():

@@ -166,10 +166,11 @@ page is in step 1 or 2; new pages start it again).
  Stop
  Unload models now
  ─────────────────────
- Quit menu
+ Quit Uchi-Translate
 ```
 
-- Status from the control socket every 5 s; the icon differs for each state.
+- Status from the control socket every 5 s; the icon differs for each state: a speech bubble with あ, filled when
+  started, outlined when idle, and an empty grey bubble when not started (owner, 2026-12-09).
 - **Start / Stop** turn the front end's login agent on and off. Stop ends the front end and the model process;
   uchiyomi then shows pages as waiting for the helper (owner, 2026-12-09). Before it exits, the front end refuses
   reads still queued and gives cleanup already under way up to 12 s to finish and be fetched (Stop's worst case, every

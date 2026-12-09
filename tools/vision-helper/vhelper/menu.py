@@ -35,12 +35,12 @@ CONTROL_SOCKET = "control.sock"
 
 # SF Symbols names, one per state; drawn as template images so they follow the menu bar's appearance.
 ICONS: dict[str, str] = {
-    STARTED: "eye.fill",
-    IDLE: "eye",
-    NOT_STARTED: "eye.slash",
+    STARTED: "character.bubble.fill.ja",
+    IDLE: "character.bubble.ja",
+    NOT_STARTED: "bubble.left",
 }
 
-START, STOP, UNLOAD, QUIT = "Start", "Stop", "Unload models now", "Quit menu"
+START, STOP, UNLOAD, QUIT = "Start", "Stop", "Unload models now", "Quit Uchi-Translate"
 
 
 def state(loaded: bool, status: Mapping | None) -> State:
@@ -148,7 +148,8 @@ def main(argv=None):  # pragma: no cover - drives AppKit; the functions above ca
 
         def apply_(self, current):
             current = str(current)
-            image = NSImage.imageWithSystemSymbolName_accessibilityDescription_(ICONS[current], f"Vision {current}")
+            image = NSImage.imageWithSystemSymbolName_accessibilityDescription_(
+                ICONS[current], f"Uchi-Translate {current}")
             button = self.status_item.button()
             if image is not None:
                 image.setTemplate_(True)
@@ -174,7 +175,7 @@ def main(argv=None):  # pragma: no cover - drives AppKit; the functions above ca
         row = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, actions.get(title), "")
         row.setTarget_(controller)
         row.setEnabled_(title == QUIT)  # Nothing to press until the first poll answers.
-        if index in (1, 4):  # Separators before Start and before Quit menu, as in the design.
+        if index in (1, 4):  # Separators before Start and before Quit Uchi-Translate, as in the design.
             menu.addItem_(NSMenuItem.separatorItem())
         menu.addItem_(row)
         controller.rows.append(row)

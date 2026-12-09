@@ -26,7 +26,7 @@ def agent_path(label: str, home: Path | None = None) -> Path:
 
 def render(cfg: Config, kind: str, home: Path | None = None) -> bytes:
     """`front`: kept alive, started at load. `menu`: desktop (Aqua) sessions only, started at load, not restarted
-    after Quit menu."""
+    after Quit Uchi-Translate."""
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {KINDS}")
     root = Path(cfg.root)
