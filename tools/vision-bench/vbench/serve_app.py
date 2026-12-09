@@ -76,12 +76,17 @@ def update_ports(ray, root):
     0/0 (ephemeral). GCS WorkerTableData retains each worker's actual RPC port.
     """
     from ray._private import state, worker
+    from ray.autoscaler._private.constants import AUTOSCALER_METRIC_PORT
     from ray.core.generated.gcs_pb2 import WorkerTableData
+    from ray.dashboard.consts import DASHBOARD_METRIC_PORT
 
     node = worker._global_node
     info = dict(node.address_info)
     for name in ('node_manager_port', 'metrics_agent_port', 'runtime_env_agent_port'):
         info[name] = getattr(node, name)
+    # Fixed metric listeners of the autoscaler monitor and the dashboard head
+    # (44217 and 44227 by default); the node's records don't list them.
+    info.update(autoscaler_metric_port=AUTOSCALER_METRIC_PORT, dashboard_metric_port=DASHBOARD_METRIC_PORT)
     params = node._ray_params
     info.update(min_worker_port=params.min_worker_port, max_worker_port=params.max_worker_port)
     info['worker_ports'] = [int(p) for p in (params.worker_port_list or '').split(',') if p]

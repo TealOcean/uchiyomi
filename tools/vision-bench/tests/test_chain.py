@@ -114,11 +114,13 @@ def test_update_ports_uses_installed_ray_accessor_contract(tmp_path, monkeypatch
     monkeypatch.setitem(sys.modules, 'ray._private', SimpleNamespace(state=state, worker=SimpleNamespace(_global_node=node)))
     decoder = SimpleNamespace(FromString=lambda record: SimpleNamespace(worker_address=SimpleNamespace(port=10006)))
     monkeypatch.setitem(sys.modules, 'ray.core.generated.gcs_pb2', SimpleNamespace(WorkerTableData=decoder))
+    monkeypatch.setitem(sys.modules, 'ray.autoscaler._private.constants', SimpleNamespace(AUTOSCALER_METRIC_PORT=10007))
+    monkeypatch.setitem(sys.modules, 'ray.dashboard.consts', SimpleNamespace(DASHBOARD_METRIC_PORT=10008))
     ray = SimpleNamespace(nodes=lambda: [dict(NodeID='foreign', ObjectManagerPort=20000),
                                          dict(NodeID='local', ObjectManagerPort=10005)])
     update_ports(ray, tmp_path)
     assert not (tmp_path / 'ray').exists()
-    assert (tmp_path / 'sessions/ports.txt').read_text().splitlines() == [str(v) for v in range(10001, 10007)]
+    assert (tmp_path / 'sessions/ports.txt').read_text().splitlines() == [str(v) for v in range(10001, 10009)]
 
 
 def test_inpaint_failure_preserves_chosen_tier(tmp_path, monkeypatch):

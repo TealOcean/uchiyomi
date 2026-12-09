@@ -159,3 +159,10 @@ def test_installed_auth_mode_without_loading_or_creating_tokens(tmp_path, mode, 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == 'True'
     assert not (tmp_path / '.ray').exists()
+
+
+def test_installed_ray_fixed_metric_ports_are_importable():
+    pytest.importorskip('ray')
+    from ray.autoscaler._private.constants import AUTOSCALER_METRIC_PORT
+    from ray.dashboard.consts import DASHBOARD_METRIC_PORT
+    assert (AUTOSCALER_METRIC_PORT, DASHBOARD_METRIC_PORT) == (44217, 44227)

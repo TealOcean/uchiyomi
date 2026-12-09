@@ -352,11 +352,18 @@ mean CER, errors; ms per crop batched and single; load time; peak memory.
   load time, peak memory; F is the clean comparison because JMangaBench and manga-ocr-ar share an author) and names
   one, with the other as the runner-up and why. It also records manga-ocr-nar-small (54M) as the fallback if reading
   speed ever becomes the bottleneck, with its published JMangaBench_Hard score (89.95, CER 11.15%) against the two.
+  **Owner's rulings (2026-12-09), budget and scope:** (d) passes when, with oMLX translating, a warm page takes
+  ≤ 3 s and a cold first page (every replica scaled to zero) ≤ 30 s, on each fp32 layout route. The translating load
+  keeps oMLX's server default, thinking on, like real translation. baberu is dropped (Core ML refuses its int8
+  decoder; not tried on CPU), with one line in the report.
+  **Requirement if Ray goes into the app (The-Boss, 2026-12-09):** token auth on, with `RAY_AUTH_TOKEN_PATH` inside
+  a private folder, never `~/.ray`. The benchmark runs with auth off: every Ray port is loopback and runs last
+  minutes.
 - [ ] **Step 6: Commit** `docs(vision-bench): results and verdict`, open a PR to `homebase-nightly`, and send The-Boss
   "ready: PR <n>".
 
 ## Open for the owner (not blocking Tasks 1–5)
 
-- **The speed budget per page** (needed only for Task 7's verdict (d)).
+- ~~**The speed budget per page**~~ settled 2026-12-09: warm ≤ 3 s, cold ≤ 30 s (Task 7 Step 5).
 - **Where the kit lives.** This plan puts it in the fork as `tools/vision-bench/`, because D's helper would grow out of
   it; the helper's home is still an open decision in the assessment.
