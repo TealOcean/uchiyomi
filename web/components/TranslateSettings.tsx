@@ -7,6 +7,8 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { OnBody, ProgressBar } from '@/components/ui';
 import { Row, RowBlock, RowGroup, SwitchRow, useAutosave } from '@/components/settings';
 import { t as tr } from '@/lib/i18n';
+import { keepHealth, type VisionAdmin } from '@/lib/translateVision';
+import { VisionHelperRow } from '@/components/TranslateVisionSettings';
 
 /** GET /api/admin/translate. */
 export interface TranslateEngine {
@@ -23,6 +25,8 @@ export interface TranslateEngine {
   external: boolean;
   error?: string;
   problem?: string | null;
+  /** The page-vision helper (workstream D); absent from a server before it. */
+  vision?: VisionAdmin;
 }
 
 const KEY = ['admin-translate'];
@@ -47,9 +51,16 @@ export function TranslateRow() {
   const [removing, setRemoving] = useState(false);
   if (!st || st.state === 'unsupported') return null;
   const call = (path: string, method: string, json?: unknown) =>
-    run(async () => { qc.setQueryData(KEY, await api<TranslateEngine>(path, { method, json })); });
+    run(async () => {
+      // These answers don't ask the page-vision helper: keep what the last GET found when its settings are the same.
+      const next = await api<TranslateEngine>(path, { method, json });
+      qc.setQueryData(KEY, (prev: TranslateEngine | undefined) => keepHealth(prev, next));
+    });
   const label = tr('Translate pages');
-  const where = tr('Runs on this server: pages never leave it.');
+  // The helper (when set up) reads its languages' pages on another computer: this server is no longer the whole story.
+  const where = st.vision?.configured
+    ? tr('Japanese, Chinese, Korean and English pages are read by the page-vision helper on another computer; the rest stay on this server.')
+    : tr('Runs on this server: pages never leave it.');
 
   if (st.state === 'ready') {
     return wrap(
@@ -58,11 +69,13 @@ export function TranslateRow() {
         <SwitchRow label={label}
           help={`${tr('Readers turn it on for a series in the reader’s settings, and pages are translated into their language as they read.')} ${where}`}
           on={st.enabled} onChange={(next) => call('/api/admin/translate', 'PUT', { enabled: next })} />
-        {st.problem && (
+        {/* A helper problem (waiting for it, key rejected) shows on the helper's row only: translation hasn't stopped. */}
+        {st.problem && st.problem !== st.vision?.problem && (
           <p role="alert" className="max-w-prose text-[11px] leading-relaxed text-red-300">
             {tr('Translation stopped.')} <span className="font-mono text-[10px] text-red-300/80">{st.problem}</span>
           </p>
         )}
+        {st.vision && <VisionHelperRow vision={st.vision} />}
         <button type="button" onClick={() => setRemoving(true)} className="mt-1 text-[11px] text-fog-500 underline-offset-2 hover:text-fog-300 hover:underline">
           {tr('Remove the translation engine')}
         </button>

@@ -601,8 +601,9 @@ const BOOK_KEYED_USER_TABLES = ['read_progress', 'reading_events', 'bookmarks', 
  * are not in the list above.
  */
 // v0.85.0: page_translations (lib/translate/pages.ts) cascades from lib_books; named for the same count. So, since v0.89.0,
-// does spread_marks (lib/spreadMarks.ts), a reader's own merges and splits of a chapter's pages.
-const BOOK_KEYED_TABLES = [...BOOK_KEYED_USER_TABLES, 'book_overrides', 'page_hashes', 'page_translations', 'chapter_comments', 'chapter_reactions', 'spread_marks',
+// does spread_marks (lib/spreadMarks.ts), a reader's own merges and splits of a chapter's pages. And
+// page_translation_patches, the vision helper's cleaned patches for a page; it comes before page_translations.
+const BOOK_KEYED_TABLES = [...BOOK_KEYED_USER_TABLES, 'book_overrides', 'page_hashes', 'page_translation_patches', 'page_translations', 'chapter_comments', 'chapter_reactions', 'spread_marks',
   'koreader_hashes','koreader_progress','opds_estimated_bookmarks'] as const;
 /** Every table keyed on the series id. lib_books and lib_series themselves come last, on their own. */
 const SERIES_KEYED_TABLES = [

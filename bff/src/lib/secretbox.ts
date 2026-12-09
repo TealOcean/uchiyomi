@@ -16,12 +16,12 @@ const ALGO = 'aes-256-gcm';
  * changing the string would make each of them undecryptable at once. `notify` (v0.43.0, #70) holds the
  * notification targets' addresses and tokens -- a Home Assistant long-lived token, a Discord webhook URL --
  * under a key of its own, so the two kinds of secret never share one and the tracker salt stays true to
- * its name.
+ * its name. `vision` holds the page-vision helper's key (server_settings.translate_vision_key).
  *
  * A named purpose rather than a free salt string: `tokens.map(open)` would otherwise pass the array index
  * as the salt and fail every decrypt quietly. The type refuses that.
  */
-const SALTS = { tracker: 'uchiyomi.tracker.v1', notify: 'uchiyomi.notify.v1', sourcepref: 'uchiyomi.sourcepref.v1' } as const;
+const SALTS = { tracker: 'uchiyomi.tracker.v1', notify: 'uchiyomi.notify.v1', sourcepref: 'uchiyomi.sourcepref.v1', vision: 'uchiyomi.vision.v1' } as const;
 export type SecretPurpose = keyof typeof SALTS;
 const cached = new Map<SecretPurpose, Buffer>();
 

@@ -2,7 +2,7 @@
   "_meta": {
     "language": "es",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4840
+    "strings": 4857
   },
   "1 check found something": "1 comprobación encontró algo",
   "1 member": "1 miembro",
@@ -4073,6 +4073,7 @@
   "The server reads the speech bubbles and writes them in {language}, a page every few seconds from the one you are on. Remembered for this title.": "El servidor lee los bocadillos y los escribe en {language}, una página cada pocos segundos a partir de la que estás leyendo. Se recuerda para este título.",
   "Translating… {done}/{total}": "Traduciendo… {done}/{total}",
   "Runs on this server: pages never leave it.": "Funciona en este servidor: las páginas nunca salen de él.",
+  "Japanese, Chinese, Korean and English pages are read by the page-vision helper on another computer; the rest stay on this server.": "Las páginas en japonés, chino, coreano e inglés las lee el asistente de visión de páginas en otro ordenador; las demás se quedan en este servidor.",
   "Readers turn it on for a series in the reader’s settings, and pages are translated into their language as they read.": "Cada lector lo activa para una serie en los ajustes del lector, y las páginas se traducen a su idioma mientras lee.",
   "Translation stopped.": "La traducción se detuvo.",
   "Remove the translation engine": "Quitar el motor de traducción",
@@ -4843,5 +4844,21 @@
   "The stored value could not be read. Enter it again.": "No se pudo leer el valor guardado. Introdúcelo de nuevo.",
   "Could not load these settings.": "No se pudieron cargar estos ajustes.",
   "Auto Update?": "¿Actualizar automáticamente?",
-  "Let the nightly sweep fetch new chapters from this source.": "Deja que el barrido nocturno de capítulos descargue los capítulos nuevos de esta fuente."
+  "Let the nightly sweep fetch new chapters from this source.": "Deja que el barrido nocturno de capítulos descargue los capítulos nuevos de esta fuente.",
+  "Idle": "Inactivo",
+  "Down": "Sin conexión",
+  "Key rejected": "Clave rechazada",
+  "Not checked": "Sin comprobar",
+  "Enter an http or https address, with no name, password or query in it.": "Escribe una dirección http o https, sin nombre, contraseña ni consulta.",
+  "The key can’t contain spaces.": "La clave no puede contener espacios.",
+  "A new address needs the key typed again.": "Una dirección nueva necesita que escribas la clave otra vez.",
+  "Page-vision helper": "Asistente de visión de páginas",
+  "Reads Japanese, Chinese, Korean and English pages on another computer with a GPU. Pages wait while it is down.": "Lee páginas en japonés, chino, coreano e inglés en otro ordenador con GPU. Las páginas esperan mientras no responde.",
+  "From the container’s settings: {url}": "De los ajustes del contenedor: {url}",
+  "Helper address": "Dirección del asistente",
+  "Helper key": "Clave del asistente",
+  "set": "configurada",
+  "not set": "sin configurar",
+  "Use the container’s settings": "Usar los ajustes del contenedor",
+  "Check helper": "Comprobar el asistente"
 }

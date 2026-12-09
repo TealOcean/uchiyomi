@@ -10,9 +10,9 @@
 #           yomi-flaresolverr + yomi-suwayomi (optional) · yomi-bff + yomi-web under `--profile split`
 services:
   yomi-db:
-    # Keep this exact PostgreSQL 15 image so existing development volumes remain readable. Its initializer
+    # Supabase PostgreSQL 17 (Supabase publishes no 18). A volume made by the earlier 15 image must be dumped and restored. Its initializer
     # requires its own bootstrap role/database; the final init hook creates the app's separate yomi login/DB.
-    image: supabase/postgres:15.8.1.085
+    image: supabase/postgres:17.12.0.006
     container_name: yomi-db
     restart: unless-stopped
     environment:

@@ -43,7 +43,7 @@
 
 services:
   uchiyomi-db:
-    image: postgres:16-alpine
+    image: postgres:18-alpine
     container_name: uchiyomi-db
     restart: unless-stopped
     environment:
@@ -51,7 +51,7 @@ services:
       POSTGRES_USER: yomi
       POSTGRES_PASSWORD: ${DB_PASSWORD:-uchiyomi}
     volumes:
-      - uchiyomi_pgdata:/var/lib/postgresql/data
+      - uchiyomi_pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U yomi -d yomi"]
       interval: 10s

@@ -159,7 +159,7 @@ if [ "$ANILIST" = "1" ]; then APP_ENV+=(-e "ANILIST_API_URL=http://$ANILIST_C:$A
 
 cleanup() {
   [ "${KEEP:-0}" = "1" ] && { echo "kept: $NET on :$PORT, fake sources on :$FAKE_A_PORT/:$FAKE_B_PORT${ENGINE:+, fake engine on :$ENGINE_PORT}$([ "$OWNER" = "1" ] && echo ", fake-c/fake-d on :$FAKE_C_PORT/:$FAKE_D_PORT")$([ "$SOLVERS" = "1" ] && echo ", solvers on :$SOLVER_MAIN_PORT/:$SOLVER_BACKUP_PORT")$([ "$ANILIST" = "1" ] && echo ", fake AniList on :$ANILIST_PORT") (library $LIB, data $DATA)"; return; }
-  # -v: postgres:16-alpine declares its data directory a volume, and every run left that anonymous volume behind
+  # -v: postgres:18-alpine declares its data directory a volume, and every run left that anonymous volume behind
   # (about 49 MB); nothing else here has one to leave.
   docker rm -f -v "$APP" "$DB" "$FAKE_A" "$FAKE_B" "$FAKE_C" "$FAKE_D" "$ENGINE_C" "$SOLVER_MAIN" "$SOLVER_BACKUP" "$ANILIST_C" "$TITLE_EXTRACT_C" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
@@ -274,7 +274,7 @@ if [ "$EMBEDDED" = "1" ]; then
     -v "$LIB":/library -v "$DATA":/data "$IMAGE" >/dev/null
 else
   docker run -d --name "$DB" --network "$NET" \
-    -e POSTGRES_PASSWORD=e2e -e POSTGRES_DB=yomi postgres:16-alpine >/dev/null
+    -e POSTGRES_PASSWORD=e2e -e POSTGRES_DB=yomi postgres:18-alpine >/dev/null
   # Over TCP, not the socket: the image's first start runs initdb against a temporary server that listens on the
   # socket only, answers "ready", and is then stopped and started again. An app that connected in that gap died
   # with "the database system is starting up" and the walk had no instance to drive.

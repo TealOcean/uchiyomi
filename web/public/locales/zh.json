@@ -2,7 +2,7 @@
   "_meta": {
     "language": "zh",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4840
+    "strings": 4857
   },
   "1 check found something": "1 项检查发现问题",
   "1 member": "1 位成员",
@@ -4073,6 +4073,7 @@
   "The server reads the speech bubbles and writes them in {language}, a page every few seconds from the one you are on. Remembered for this title.": "服务器会读取对话气泡并用{language}重写，从你当前所在的页面开始，每隔几秒一页。会为此作品记住。",
   "Translating… {done}/{total}": "正在翻译… {done}/{total}",
   "Runs on this server: pages never leave it.": "在本服务器上运行：页面绝不会离开它。",
+  "Japanese, Chinese, Korean and English pages are read by the page-vision helper on another computer; the rest stay on this server.": "日语、中文、韩语和英语页面由另一台电脑上的页面识别助手读取；其余页面留在本服务器上。",
   "Readers turn it on for a series in the reader’s settings, and pages are translated into their language as they read.": "读者在阅读器设置中为某部作品开启后，页面会在阅读时翻译成他们的语言。",
   "Translation stopped.": "翻译已停止。",
   "Remove the translation engine": "移除翻译引擎",
@@ -4843,5 +4844,21 @@
   "The stored value could not be read. Enter it again.": "无法读取已保存的值。请重新输入。",
   "Could not load these settings.": "无法加载这些设置。",
   "Auto Update?": "要自动更新吗？",
-  "Let the nightly sweep fetch new chapters from this source.": "允许夜间章节巡检从此来源获取新章节。"
+  "Let the nightly sweep fetch new chapters from this source.": "允许夜间章节巡检从此来源获取新章节。",
+  "Idle": "空闲",
+  "Down": "无法连接",
+  "Key rejected": "密钥被拒绝",
+  "Not checked": "未检查",
+  "Enter an http or https address, with no name, password or query in it.": "请输入 http 或 https 地址，不要包含用户名、密码或查询参数。",
+  "The key can’t contain spaces.": "密钥不能包含空格。",
+  "A new address needs the key typed again.": "更换地址后需要重新输入密钥。",
+  "Page-vision helper": "页面识别助手",
+  "Reads Japanese, Chinese, Korean and English pages on another computer with a GPU. Pages wait while it is down.": "在另一台带 GPU 的电脑上读取日文、中文、韩文和英文页面。它无法连接时，页面会等待。",
+  "From the container’s settings: {url}": "来自容器设置：{url}",
+  "Helper address": "助手地址",
+  "Helper key": "助手密钥",
+  "set": "已设置",
+  "not set": "未设置",
+  "Use the container’s settings": "使用容器的设置",
+  "Check helper": "检查助手"
 }

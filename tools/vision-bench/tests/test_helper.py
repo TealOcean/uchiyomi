@@ -63,6 +63,23 @@ def test_long_or_nonstandard_socket_refused_before_creation(helper, tmp_path, mo
     assert not (tmp_path / 'run').exists()
 
 
+def test_expected_socket_path_replaces_the_bench_default(helper, tmp_path, monkeypatch):
+    monkeypatch.delenv('VISION_BENCH_ROOT', raising=False)
+    monkeypatch.setattr(helper.os, 'fsencode', lambda value: b'short-fixture')
+    expected = tmp_path / 'run/worker.sock'
+    with pytest.raises(ValueError, match='worker.sock'):
+        helper.prepare_socket(tmp_path / 'run/other.sock', expected=expected)
+    with pytest.raises(ValueError, match='worker.sock'):
+        helper.prepare_socket(tmp_path / 'run/helper.sock', expected=expected)
+    assert not (tmp_path / 'run').exists()
+    helper.prepare_socket(expected, expected=expected)  # No VISION_BENCH_ROOT needed.
+    assert stat.S_IMODE((tmp_path / 'run').lstat().st_mode) == 0o700
+    (tmp_path / 'run/worker.sock').write_text('keep')
+    with pytest.raises(ValueError, match='refusing worker.sock'):
+        helper.prepare_socket(expected, expected=str(expected))
+    assert (tmp_path / 'run/worker.sock').read_text() == 'keep'
+
+
 @pytest.fixture
 def transport(helper, tmp_path, monkeypatch):
     """Model only AF_UNIX syscalls; filesystem guards and serve loop stay real."""

@@ -2,7 +2,7 @@
   "_meta": {
     "language": "de",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4840
+    "strings": 4857
   },
   "1 check found something": "1 Prüfung hat etwas gefunden",
   "1 member": "1 Mitglied",
@@ -4073,6 +4073,7 @@
   "The server reads the speech bubbles and writes them in {language}, a page every few seconds from the one you are on. Remembered for this title.": "Der Server liest die Sprechblasen und schreibt sie auf {language}, alle paar Sekunden eine Seite, ab der, auf der du gerade bist. Wird für diesen Titel gemerkt.",
   "Translating… {done}/{total}": "Wird übersetzt… {done}/{total}",
   "Runs on this server: pages never leave it.": "Läuft auf diesem Server: Die Seiten verlassen ihn nie.",
+  "Japanese, Chinese, Korean and English pages are read by the page-vision helper on another computer; the rest stay on this server.": "Japanische, chinesische, koreanische und englische Seiten liest der Seiten-Vision-Helfer auf einem anderen Computer; alle anderen bleiben auf diesem Server.",
   "Readers turn it on for a series in the reader’s settings, and pages are translated into their language as they read.": "Wer liest, schaltet es in den Leser-Einstellungen für eine Serie ein, und die Seiten werden beim Lesen in die eigene Sprache übersetzt.",
   "Translation stopped.": "Übersetzung angehalten.",
   "Remove the translation engine": "Übersetzungs-Engine entfernen",
@@ -4843,5 +4844,21 @@
   "The stored value could not be read. Enter it again.": "Der gespeicherte Wert konnte nicht gelesen werden. Gib ihn erneut ein.",
   "Could not load these settings.": "Diese Einstellungen konnten nicht geladen werden.",
   "Auto Update?": "Automatisch aktualisieren?",
-  "Let the nightly sweep fetch new chapters from this source.": "Lass den nächtlichen Kapiteldurchlauf neue Kapitel von dieser Quelle holen."
+  "Let the nightly sweep fetch new chapters from this source.": "Lass den nächtlichen Kapiteldurchlauf neue Kapitel von dieser Quelle holen.",
+  "Idle": "Leerlauf",
+  "Down": "Nicht erreichbar",
+  "Key rejected": "Schlüssel abgelehnt",
+  "Not checked": "Nicht geprüft",
+  "Enter an http or https address, with no name, password or query in it.": "Gib eine http- oder https-Adresse ein, ohne Name, Passwort oder Abfrage.",
+  "The key can’t contain spaces.": "Der Schlüssel darf keine Leerzeichen enthalten.",
+  "A new address needs the key typed again.": "Eine neue Adresse braucht den erneut eingegebenen Schlüssel.",
+  "Page-vision helper": "Seiten-Vision-Helfer",
+  "Reads Japanese, Chinese, Korean and English pages on another computer with a GPU. Pages wait while it is down.": "Liest japanische, chinesische, koreanische und englische Seiten auf einem anderen Computer mit GPU. Solange er nicht erreichbar ist, warten die Seiten.",
+  "From the container’s settings: {url}": "Aus den Einstellungen des Containers: {url}",
+  "Helper address": "Adresse des Helfers",
+  "Helper key": "Schlüssel des Helfers",
+  "set": "gesetzt",
+  "not set": "nicht gesetzt",
+  "Use the container’s settings": "Einstellungen des Containers verwenden",
+  "Check helper": "Helfer prüfen"
 }

@@ -133,3 +133,23 @@ it was not run under translation. For D: empty the MPS cache between pages or ca
   checked on every request. Address, port and key come from the helper's environment, never this repository. The
   helper needs Metal, so it runs natively, like oMLX, not in a container.
 - **Memory limits** from the Chain section, and the warm-budget fix from the Verdict.
+
+### Measured on the installed helper (2026-12-09)
+
+Installed with `install.sh` on the GPU host, listening on its LAN address; measured over the LAN with oMLX idle,
+three Black Jack pages, then SIGTERM to the front end (the path a menu Stop takes).
+
+| Measure | Result | Live-run target |
+|---|---|---|
+| Step 1, warm | 1.59 s, 1.80 s, 1.71 s | ≤ 3 s |
+| Cold load, first after install | 33.2 s | ≤ 30 s: missed once |
+| Cold load, after a restart | 8.0 s | ≤ 30 s |
+| Peak worker footprint | 5.91 GiB | ≤ 10 GB |
+| SIGTERM to exit, models loaded, idle | 12.20 s | ExitTimeOut 30 s |
+| SIGTERM to exit, mid-read | 12.19 s; the read in flight still answered 200 | ExitTimeOut 30 s |
+
+- The first cold load after install misses the 30 s target once: the 8.0 s second load, with the same models after a
+  restart, shows the extra time is the first read of the weights and compile caches, not the steady state.
+- Both SIGTERM times are the full 12 s drain, because the test never fetched its pages' patches; uchiyomi fetches
+  them, so a Stop with nothing pending ends sooner.
+- The 20-page run through uchiyomi (patches ready on at least 18 of 20, five pages by eye) runs after the PR lands.

@@ -7,7 +7,11 @@ import { seriesLanguage } from '../seriesLang';
 import { bubblesOf, ocrLooksUnreliable } from './bubbles';
 import { acquireEngine, translateDir } from './engine';
 import { answerSchema, pageText, parseAnswer, systemPrompt, type Name } from './prompt';
-import { renderPage, type Region } from './render';
+import type { Region } from './render';
+import { drawTranslated } from './renderVision';
+import { storeWithPatches, translateWithHelper } from './pagesVision';
+import { VisionDown, type Patch } from './vision';
+import { VISION_SUFFIX, visionSettings } from './visionSettings';
 
 /**
  * One page translated: read (OCR), grouped into bubbles, translated with what the chapter and the series already know,
@@ -50,11 +54,20 @@ export async function translatePage(bookId: string, pageNo: number, lang: string
   const src = (await seriesLanguage(b.series_id)).lang;
   const t0 = Date.now();
   const e = await acquireEngine();
-  const text = await e.ocr.read(page.bytes, base(src));
-  const bubbles = bubblesOf(text.lines, base(src));
+  // The queue keyed this page for the page-vision helper (queue.ts engineKey): it is read there, never by OCR.
+  const helper = engine.endsWith(VISION_SUFFIX) ? await visionSettings() : null;
+  if (engine.endsWith(VISION_SUFFIX) && !helper) throw new VisionDown('not configured');
+  const knownNames = () => q<Name>('SELECT source, target FROM translate_names WHERE series_id = $1 AND lang = $2 ORDER BY at LIMIT 60', [b.series_id, lang]);
   let regions: Region[] = [];
+  let patches: Patch[] | null = null;
+  let newNames: Name[] = [];
+  if (helper) {
+    ({ regions, patches, names: newNames } = await translateWithHelper(helper, page.bytes, base(src), lang, e.model,
+      async () => ({ title: b.title, sourceLang: src, names: await knownNames(), previous: await previousLines(bookId, pageNo, lang, engine) })));
+  }
+  const bubbles = helper ? [] : bubblesOf((await e.ocr.read(page.bytes, base(src))).lines, base(src));
   if (bubbles.length) {
-    const names = await q<Name>('SELECT source, target FROM translate_names WHERE series_id = $1 AND lang = $2 ORDER BY at LIMIT 60', [b.series_id, lang]);
+    const names = await knownNames();
     const previous = await previousLines(bookId, pageNo, lang, engine);
     // The model looks at the page itself only when the OCR text looks unreliable: a third of the time per page.
     const look = e.model.vision && ocrLooksUnreliable(bubbles, base(src));
@@ -77,17 +90,19 @@ export async function translatePage(bookId: string, pageNo: number, lang: string
     }
     const parsed = parseAnswer(ans.text, bubbles.length);
     regions = bubbles.map((bb, i) => ({ box: bb.box, lines: bb.lines, source: bb.text, text: parsed.lines[i], letter: median(bb.lines.map((l) => Math.min(l[2] - l[0], l[3] - l[1]))) }));
-    // A name keeps the spelling it was first given in this series: the next pages are told it.
-    for (const n of parsed.names) {
-      await q(`INSERT INTO translate_names (series_id, lang, source, target) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
-        [b.series_id, lang, n.source, n.target]);
-    }
+    newNames = parsed.names;
+  }
+  // A name keeps the spelling it was first given in this series: the next pages are told it.
+  for (const n of newNames) {
+    await q(`INSERT INTO translate_names (series_id, lang, source, target) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+      [b.series_id, lang, n.source, n.target]);
   }
   // OCR/model work can outlive a physical page edit. Never publish an old page's translation onto its
   // replacement (a cleanup placeholder or restored original); the next request can translate that copy.
   const after = await stat(file);
   if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ino !== before.ino)
     throw new Error('the chapter changed while its page was being translated');
+  if (helper) return storeWithPatches({ bookId, pageNo, lang, engine }, regions, patches, Date.now() - t0);
   await q(
     `INSERT INTO page_translations (book_id, page, lang, engine, status, regions, error, ms, created_at)
      VALUES ($1, $2, $3, $4, 'done', $5, NULL, $6, now())
@@ -105,14 +120,26 @@ export async function recordFailure(bookId: string, pageNo: number, lang: string
     [bookId, pageNo, lang, engine, error.slice(0, 300)]);
 }
 
-/** A page's done translation into `lang` by `engine`, with its stamp (ms, for the image URL), or null. */
-export async function doneTranslation(bookId: string, pageNo: number, lang: string, engine: string): Promise<{ at: string; regions: Region[] } | null> {
-  return one<{ at: string; regions: Region[] }>(
+/**
+ * A page's done translation into `lang` by `engine`, with its stamp (ms, for the image URL), or null. A page read by the
+ * page-vision helper comes with its caption patches (stored with the translation, so the stamp covers them too).
+ */
+export async function doneTranslation(bookId: string, pageNo: number, lang: string, engine: string): Promise<{ at: string; regions: Region[]; patches: Patch[] } | null> {
+  const done = await one<{ at: string; regions: Region[] }>(
     `SELECT (extract(epoch FROM created_at) * 1000)::bigint::text AS at, regions FROM page_translations
       WHERE book_id = $1 AND page = $2 AND lang = $3 AND engine = $4 AND status = 'done'`, [bookId, pageNo, lang, engine]);
+  if (!done) return null;
+  if (!(done.regions ?? []).some((r) => r.vision)) return { ...done, patches: [] };
+  const rows = await q<{ region_id: string; x: number; y: number; w: number; h: number; png: Buffer }>(
+    `SELECT region_id, x, y, w, h, png FROM page_translation_patches WHERE book_id = $1 AND page = $2 AND lang = $3 AND engine = $4`,
+    [bookId, pageNo, lang, engine]);
+  return { ...done, patches: rows.map((p) => ({ regionId: p.region_id, x: p.x, y: p.y, w: p.w, h: p.h, png: p.png })) };
 }
 
-/** The translated picture of a done page: its stored regions drawn over the page as stored. */
-export async function drawPage(pageBytes: Buffer, regions: Region[], lang: string): Promise<{ buffer: Buffer; contentType: string }> {
-  return renderPage(pageBytes, regions, lang, path.join(translateDir(), 'pack', 'fonts'));
+/**
+ * The translated picture of a done page: its stored regions drawn over the page as stored. A page read by the helper
+ * is drawn from its regions and `patches` (renderVision.ts); any other page exactly as render.ts draws it.
+ */
+export async function drawPage(pageBytes: Buffer, regions: Region[], lang: string, patches: Patch[] = []): Promise<{ buffer: Buffer; contentType: string }> {
+  return drawTranslated(pageBytes, regions, patches, lang, path.join(translateDir(), 'pack', 'fonts'));
 }

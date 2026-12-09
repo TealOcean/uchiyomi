@@ -1,0 +1,22 @@
+[project]
+name = "vision-helper"
+version = "0.1.0"
+requires-python = "==3.14.*"
+dependencies = ["vision-bench[models]", "pyobjc-framework-Cocoa==13.1"]
+
+[tool.uv.sources]
+vision-bench = { path = "../vision-bench" }
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.uv]
+# The kit (a local path, no wheel) must be built; every registry package in uv.lock has wheels.
+no-build = false
+prerelease-package = { coremltools = "allow" }
+# Packages the kit does not already pin must be at least 7 days old when locked.
+exclude-newer-package = { pyobjc-core = "2026-12-02T00:00:00Z", pyobjc-framework-cocoa = "2026-12-02T00:00:00Z" }
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

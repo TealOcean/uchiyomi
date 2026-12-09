@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import sharp from 'sharp';
+import type { VisionData } from './vision';
 
 /**
  * Translated pages, step 3: the translated copy of a page. Each translated bubble is painted over in the bubble's own
@@ -31,6 +32,8 @@ export interface Region {
   /** What OCR read there, and the height of its lettering (its lines' thickness, px). */
   source: string;
   letter: number;
+  /** What the page-vision helper found here (vision.ts); absent on pages read by OCR. */
+  vision?: VisionData;
 }
 
 export type GroupOutcome = 'fit' | 'scaled' | 'boxed' | 'no-room' | 'sfx-skip';
@@ -55,13 +58,13 @@ export interface GroupReport {
 }
 
 /** Fonts in the download's fonts/ folder, by the target language's script. */
-const FONTS = {
+export const FONTS = {
   latin: ['ComicNeue-Bold.ttf', 'Comic Neue, Noto Sans, Noto Sans SC Bold'],
   any: ['NotoSans.ttf', 'Noto Sans, Noto Sans SC Bold'],
   arabic: ['NotoSansArabic.ttf', 'Noto Sans Arabic, Noto Sans, Noto Sans SC Bold'],
   cjk: ['NotoSansSC.ttf', 'Noto Sans SC, Noto Sans Bold'],
 } as const;
-const fontFor = (lang: string) => {
+export const fontFor = (lang: string) => {
   const b = lang.toLowerCase().split(/[-_]/)[0];
   if (b === 'ar') return FONTS.arabic;
   if (b === 'ja' || b === 'zh') return FONTS.cjk;
@@ -72,7 +75,7 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 
 const fontRegistrations = new Map<string, Promise<void>>();
 /** Pango only sees pack fallbacks after fontfile has registered them; Comic Neue alone left hearts in missing-glyph boxes. */
-function registerFonts(fontDir: string): Promise<void> {
+export function registerFonts(fontDir: string): Promise<void> {
   const dir = path.resolve(fontDir);
   let registration = fontRegistrations.get(dir);
   if (!registration) {
@@ -122,7 +125,7 @@ function backgroundOf(px: Px, [x0, y0, x1, y1]: Region['box']): { rgb: [number, 
   return { rgb: [px.data[i], px.data[i + 1], px.data[i + 2]], dark: mean < 110 && l < 140 };
 }
 
-interface Mask {
+export interface Mask {
   inside: Uint8Array;
   x0: number; y0: number; w: number; h: number;
   bounds: Region['box'];
@@ -248,7 +251,7 @@ function insideRect(m: Mask, [x0, y0, x1, y1]: Region['box']): boolean {
 }
 
 /** The original aspect-preserving room, with corners kept inside the bubble's outline. */
-function innerRect(m: Mask): Region['box'] {
+export function innerRect(m: Mask): Region['box'] {
   const bw = m.bounds[2] - m.bounds[0], bh = m.bounds[3] - m.bounds[1];
   for (let s = 0.9; s > 0.25; s -= 0.05) {
     const box: Region['box'] = [Math.round(m.cx - bw * s / 2), Math.round(m.cy - bh * s / 2),
@@ -259,7 +262,7 @@ function innerRect(m: Mask): Region['box'] {
 }
 
 /** Tall Japanese bubbles left English too narrow; also try the largest square and wide rooms about the same middle. */
-function centredRect(m: Mask, aspect: number): Region['box'] {
+export function centredRect(m: Mask, aspect: number): Region['box'] {
   const bw = m.bounds[2] - m.bounds[0], bh = m.bounds[3] - m.bounds[1];
   let lo = 1, hi = Math.floor(Math.min(bw, bh * aspect));
   let best: Region['box'] = [Math.round(m.cx), Math.round(m.cy), Math.round(m.cx), Math.round(m.cy)];
@@ -273,7 +276,7 @@ function centredRect(m: Mask, aspect: number): Region['box'] {
 }
 
 /** Grow from the source text, favouring each aspect until the outline blocks that direction. */
-function textRooms(m: Mask, anchor: Region['box'], letter: number): Region['box'][] {
+export function textRooms(m: Mask, anchor: Region['box'], letter: number): Region['box'][] {
   const start: Region['box'] = [Math.max(m.bounds[0], Math.ceil(anchor[0])), Math.max(m.bounds[1], Math.ceil(anchor[1])),
     Math.min(m.bounds[2], Math.floor(anchor[2])), Math.min(m.bounds[3], Math.floor(anchor[3]))];
   if (start[2] <= start[0] || start[3] <= start[1]) return [];
@@ -353,7 +356,7 @@ export function sizeFloor(pageW: number, pageH: number): number {
   return Math.max(12, Math.round(0.0075 * Math.min(pageW, pageH) * 2));
 }
 
-async function fitText(text: string, dark: boolean, font: string, w: number, h: number, letter: number, cjk: boolean, floor: number, wrapAtFloor?: 'word' | 'word-char' | 'char') {
+export async function fitText(text: string, dark: boolean, font: string, w: number, h: number, letter: number, cjk: boolean, floor: number, wrapAtFloor?: 'word' | 'word-char' | 'char') {
   const markup = `<span foreground="${dark ? 'white' : 'black'}">${esc(text)}</span>`;
   // Pango's word wrap can draw a line a pixel wider than the width it was given (353 px for 352 at some sizes, Black Jack
   // ni Yoroshiku vol. 1 p. 31). Such a size counted as not fitting, and since fitting is then not monotonic, the search
@@ -388,12 +391,20 @@ const intersects = (a: Region['box'], b: Region['box']) =>
   a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
 const middle = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1];
 
+/** For renderVision.ts, which draws helper pages partly through here; today's pages pass none. */
+export interface RenderOptions {
+  /** Regions known to be on the art (helper captions): drawn in the caption box, with no flood fill and no sound-effect skip. */
+  onArt?: ReadonlySet<Region>;
+  /** The format to answer in, when `bytes` is an already prepared copy of a page stored in another format. */
+  format?: 'png' | 'jpeg' | 'webp';
+}
+
 /**
  * The translated copy of a page: `bytes` is the page as stored, `regions` the bubbles (in the page's pixels) with their
  * translations, in reading order. Returns bytes in the page's own format. Appends one report entry per nonempty group
  * when requested, including groups left as drawn as sound effects or because no room holds text.
  */
-export async function renderPage(bytes: Buffer, regions: Region[], lang: string, fontDir: string, report?: GroupReport[]): Promise<{ buffer: Buffer; contentType: string }> {
+export async function renderPage(bytes: Buffer, regions: Region[], lang: string, fontDir: string, report?: GroupReport[], opts: RenderOptions = {}): Promise<{ buffer: Buffer; contentType: string }> {
   await registerFonts(fontDir);
   const meta = await sharp(bytes).metadata();
   const W = meta.width ?? 0, H = meta.height ?? 0;
@@ -412,7 +423,8 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
     const box = [Math.max(0, r.box[0]), Math.max(0, r.box[1]), Math.min(W, r.box[2]), Math.min(H, r.box[3])] as Region['box'];
     if (box[2] - box[0] < 6 || box[3] - box[1] < 6) continue;
     const bg = backgroundOf(px, box);
-    spots.push({ r, text, box, bg, mask: bubbleMask(px, box, bg.rgb, regions.map((x) => x.box), r.letter, r.lines) });
+    const onArt = opts.onArt?.has(r);
+    spots.push({ r, text, box, bg, mask: onArt ? null : bubbleMask(px, box, bg.rgb, regions.map((x) => x.box), r.letter, r.lines) });
   }
   // Texts in one bubble are drawn as one, in reading order.
   const groups: Spot[][] = [];
@@ -457,7 +469,7 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
       // Not in a closed bubble: a caption or a sound effect drawn on the art. A few characters (咚咚, ドン) are a sound
       // effect, left as drawn; anything longer is a caption, set in a rounded box.
       const { r } = first;
-      if ([...r.source.replace(/[\s.…!?！？。、~～-]/g, '')].length <= 3) {
+      if (!opts.onArt?.has(r) && [...r.source.replace(/[\s.…!?！？。、~～-]/g, '')].length <= 3) {
         if (entry) entry.outcome = 'sfx-skip';
         continue;
       }
@@ -568,7 +580,7 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
     }
   }
   const img = sharp(bytes).composite(comps);
-  const fmt = meta.format === 'png' ? 'png' : meta.format === 'webp' ? 'webp' : 'jpeg';
+  const fmt = opts.format ?? (meta.format === 'png' ? 'png' : meta.format === 'webp' ? 'webp' : 'jpeg');
   const buffer = await (fmt === 'png' ? img.png() : fmt === 'webp' ? img.webp({ quality: 88 }) : img.jpeg({ quality: 88, mozjpeg: true })).toBuffer();
   return { buffer, contentType: `image/${fmt}` };
 }
