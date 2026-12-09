@@ -123,7 +123,7 @@ Pins (revisions are resolved to commit hashes by `fetch.py --resolve` once, then
 
 **Interfaces:**
 - Produces: `Crop(id: str, set: str, kind: str, style: str, truth: str, page: str | None, box: tuple[int,int,int,int] | None, image: Path)`.
-  `set` is one of `f-bj1`, `jmb-nonprinted`, `jmb-handwritten`; `kind` is the F label (`caption`, `speech`, `sfx`,
+  `set` is one of `f-bj1`, `jmb-handwritten`, `jmb-stylized`; `kind` is the F label (`caption`, `speech`, `sfx`,
   `sign`); `style` is `stylized` for the F set's 12 stylized captions, else `plain`.
 - Produces: `sets.build(caption_dir: Path, pages_dir: Path, out: Path) -> list[Crop]` writes `out/crops.jsonl` and the
   crop images. F crops come from `candidates.json` boxes and `labels.tsv` truths, only kinds caption, speech, sfx and
@@ -144,10 +144,14 @@ Pins (revisions are resolved to commit hashes by `fetch.py --resolve` once, then
 - [ ] **Step 3: Implement.** The stylized list is read from a `stylized.txt` in the caption folder (one id a line),
   written by the controller from the set's README, so no copyrighted content enters the repo. JMangaBench: Step 5.
 - [ ] **Step 4: Run** them: PASS.
-- [ ] **Step 5 (controller):** check JMangaBench's licence (`muscgab/JMangaBench_Read` and its non-printed and
-  handwritten subsets). If allowed, pin it in `pins.toml` and add `sets.add_jmb(root, out)`, with a test of its row
-  parsing on a two-row fixture written in the test. If not, record the reason in the results doc and continue with
-  the F set only.
+- [x] **Step 5 (controller): JMangaBench checked 2026-12-09.** `muscgab/JMangaBench_Hard` (revision
+  `66ddc4c212779cbe5138252c2bdd83990d72a864`), CC BY-NC-SA 4.0, not gated, "for evaluation only": fine for this
+  personal benchmark. 3,015 crops with `crops/metadata.jsonl` (`text`, `visual_style`, `sol_role`, `rating`, ...).
+  Sound effects are out of scope, so the kit uses only boxes with `sol_role != "sfx"` and `visual_style != "printed"`,
+  and leaves out pages rated `e` or `q`: **`jmb-handwritten`** (`visual_style == "handwritten"`, 410 crops) and
+  **`jmb-stylized`** (`decorative_font` or `sfx_lettering` style, 141 crops). Add `sets.add_jmb(root, out)` (pin it in
+  `pins.toml` as a dataset: `metadata.jsonl` plus the selected crops), with a test of the row filter on a fixture of
+  rows written in the test. `Crop.set` gains `jmb-handwritten` and `jmb-stylized` (replacing the names above).
 - [ ] **Step 6 (controller, heavy, Docker on the CPU, ~20 min, oMLX not used):** run the repo's
   `bff/scripts/translate-harness.ts` at `homebase-nightly`'s tip on both page sets, into the private results folder.
   Its logs give the 136 boxed groups (Task 3) and its `.en.jpg` pages give "today's render" (Task 5); the earlier
@@ -221,7 +225,10 @@ onomatopoeia; noise false finds.
   app server); `mocr-ar` uses the pinned `infer.py` on `mps`; `baberu` onnxruntime CoreML; `hayai` transformers on
   `mps`, without its YOLO; `qwen` as above.
 - [ ] **Step 4: Run** them: PASS.
-- [ ] **Step 5 (controller, heavy, ~25 min, oMLX idle):** the four local readers on every crop. Then **(heavy + live,
+- [ ] **Step 5 (controller, heavy, ~25 min, oMLX idle):** before it, read every model's own code
+  (`infer.py`, `*_hayai.py`). Load them from the pinned, already-read local files (`model_dir(...)` plus an explicit
+  import of the read module), never `trust_remote_code` against the Hub, and run with `HF_HUB_OFFLINE=1` so nothing is
+  fetched at load time. Then the four local readers on every crop. Then **(heavy + live,
   ~10 min)** `qwen` on the F crops only.
 - [ ] **Step 6 (controller):** for every crop where the two best readers agree with each other but not with the F
   label, look at the crop and fix the label if the label is wrong (the labels were made from single crops by Claude),
