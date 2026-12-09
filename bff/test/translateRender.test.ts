@@ -100,19 +100,20 @@ test('the report records the glyph size after scaling', async () => {
   assert.ok(entry.textRect[3] - entry.textRect[1] <= entry.room[1]);
 });
 
-test('the report records a group painted without room for text', async () => {
+test('a bubble with no room for text is left as drawn', async () => {
   const before = await sharp(Buffer.from(`<svg width="400" height="300" xmlns="http://www.w3.org/2000/svg">
     <rect width="400" height="300" fill="white"/>
     <rect x="160" y="143" width="80" height="14" fill="white" stroke="black" stroke-width="2"/>
     <rect x="180" y="147" width="20" height="4" fill="black"/>
   </svg>`)).png().toBuffer();
   const report: GroupReport[] = [];
-  await renderPage(before, [region({ box: [165, 145, 235, 155], letter: 3 })], 'en', NO_FONTS, report);
+  const out = await renderPage(before, [region({ box: [165, 145, 235, 155], letter: 3 })], 'en', FIXTURE_FONTS, report);
+  assert.equal(await ink(out.buffer, [162, 145, 238, 155]), await ink(before, [162, 145, 238, 155]), 'the original lettering is untouched');
   assert.equal(report.length, 1);
   const entry = report[0];
-  assert.equal(entry.outcome, 'painted-no-text');
+  assert.equal(entry.outcome, 'no-room');
   assert.ok(entry.mask);
-  assert.deepEqual(entry.paint, entry.mask.bounds);
+  assert.equal(entry.paint, null);
   assert.equal(entry.room, null);
   assert.equal(entry.size, null);
   assert.equal(entry.glyphPx, null);

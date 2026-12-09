@@ -11,7 +11,7 @@ import { summarize, summaryTable, type PageRecord } from '../scripts/translateHa
 const group = (outcome: GroupReport['outcome'], glyphPx: number | null, outside = false): GroupReport => ({
   n: 1, source: 'こんにちは', text: 'Hello there.', letter: 20, dark: false, outcome,
   mask: outside ? { bounds: [0, 0, 100, 100], centroidInside: false } : null,
-  paint: outcome === 'sfx-skip' ? null : [0, 0, 100, 100],
+  paint: outcome === 'sfx-skip' || outcome === 'no-room' ? null : [0, 0, 100, 100],
   room: glyphPx === null ? null : [80, 80], size: glyphPx, glyphPx,
   textRect: glyphPx === null ? null : [10, 10, 50, 50],
 });
@@ -22,11 +22,11 @@ const page = (groups: GroupReport[], dropped: PageRecord['dropped'] = []): PageR
 test('summarize counts every outcome and measures only drawn glyphs', () => {
   const records = [
     page([group('fit', 20), group('scaled', 6, true)], [{ text: 'MIM', score: 0.4 }, { text: 'a', score: 0.3 }]),
-    page([group('painted-no-text', null), group('sfx-skip', null)]),
+    page([group('no-room', null), group('sfx-skip', null)]),
   ];
   assert.deepEqual(summarize(records), {
-    pages: 2, groups: 4, blankOrTiny: 2, glyphP10: 6, glyphMedian: 20,
-    paintedNoText: 1, under12: 1, centroidOutside: 1, sfxSkip: 1, droppedLong: 1,
+    pages: 2, groups: 4, blankOrTiny: 1, glyphP10: 6, glyphMedian: 20,
+    noRoom: 1, under12: 1, centroidOutside: 1, sfxSkip: 1, droppedLong: 1,
   });
   assert.equal(records[0].groups[0].glyphPx, 20, 'summarizing does not reorder the input');
 });
@@ -34,7 +34,7 @@ test('summarize counts every outcome and measures only drawn glyphs', () => {
 test('summarize has zero counts and null percentiles without drawn groups', () => {
   const empty = {
     pages: 0, groups: 0, blankOrTiny: 0, glyphP10: null, glyphMedian: null,
-    paintedNoText: 0, under12: 0, centroidOutside: 0, sfxSkip: 0, droppedLong: 0,
+    noRoom: 0, under12: 0, centroidOutside: 0, sfxSkip: 0, droppedLong: 0,
   };
   assert.deepEqual(summarize([]), empty);
   assert.deepEqual(summarize([page([group('sfx-skip', null)])]), { ...empty, pages: 1, groups: 1, sfxSkip: 1 });
@@ -53,15 +53,15 @@ test('summary uses sorted index percentiles, a strict 12 px cutoff and Unicode c
 });
 
 test('summaryTable prints the assessment measurement rows as Markdown', () => {
-  const summary = summarize([page([group('fit', 20), group('scaled', 6)])]);
+  const summary = summarize([page([group('fit', 20), group('scaled', 6), group('no-room', null)])]);
   assert.equal(summaryTable(summary), [
     '| Measurement | Value |',
     '|---|---|',
     '| Pages | 1 |',
-    '| Bubble groups drawn | 2 |',
+    '| Bubble groups drawn | 3 |',
     '| Dialogue left **blank** or drawn **under 12 px** | 1 |',
     '| Size drawn, p10 / median (page px) | 6 / 20 |',
-    '| Groups painted with no text (all sources) | 0 |',
+    '| Groups left as drawn, no room for text (all sources) | 1 |',
     '| Groups drawn under 12 px (all sources) | 1 |',
     '| Shape centroid outside the shape | 0 |',
     '| Short text outside a bubble left as drawn (`sfx-skip`) | 0 |',
