@@ -26,7 +26,7 @@ test('summarize counts every outcome and measures only drawn glyphs', () => {
   ];
   assert.deepEqual(summarize(records), {
     pages: 2, groups: 4, blankOrTiny: 1, glyphP10: 6, glyphMedian: 20,
-    noRoom: 1, under12: 1, centroidOutside: 1, sfxSkip: 1, droppedLong: 1,
+    noRoom: 1, boxed: 0, under12: 1, centroidOutside: 1, sfxSkip: 1, droppedLong: 1,
   });
   assert.equal(records[0].groups[0].glyphPx, 20, 'summarizing does not reorder the input');
 });
@@ -34,7 +34,7 @@ test('summarize counts every outcome and measures only drawn glyphs', () => {
 test('summarize has zero counts and null percentiles without drawn groups', () => {
   const empty = {
     pages: 0, groups: 0, blankOrTiny: 0, glyphP10: null, glyphMedian: null,
-    noRoom: 0, under12: 0, centroidOutside: 0, sfxSkip: 0, droppedLong: 0,
+    noRoom: 0, boxed: 0, under12: 0, centroidOutside: 0, sfxSkip: 0, droppedLong: 0,
   };
   assert.deepEqual(summarize([]), empty);
   assert.deepEqual(summarize([page([group('sfx-skip', null)])]), { ...empty, pages: 1, groups: 1, sfxSkip: 1 });
@@ -62,12 +62,24 @@ test('summaryTable prints the assessment measurement rows as Markdown', () => {
     '| Dialogue left **blank** or drawn **under 12 px** | 1 |',
     '| Size drawn, p10 / median (page px) | 6 / 20 |',
     '| Groups left as drawn, no room for text (all sources) | 1 |',
+    '| Groups set in a box at the size floor (all sources) | 0 |',
     '| Groups drawn under 12 px (all sources) | 1 |',
     '| Shape centroid outside the shape | 0 |',
     '| Short text outside a bubble left as drawn (`sfx-skip`) | 0 |',
     '| OCR lines dropped for scoring under 0.5 (2 or more characters) | 0 |',
   ].join('\n'));
   assert.ok(summaryTable(summarize([])).includes('| Size drawn, p10 / median (page px) | n/a / n/a |'));
+});
+
+test('summary counts boxed groups and includes their glyph sizes in measurements', () => {
+  const summary = summarize([page([group('fit', 30), group('scaled', 24), group('boxed', 12), group('boxed', 21)])]);
+  assert.equal(summary.boxed, 2);
+  assert.equal(summary.groups, 4);
+  assert.equal(summary.glyphP10, 12);
+  assert.equal(summary.glyphMedian, 24);
+  assert.equal(summary.under12, 0);
+  assert.equal(summary.blankOrTiny, 0);
+  assert.ok(summaryTable(summary).includes('| Groups set in a box at the size floor (all sources) | 2 |'));
 });
 
 const cli = (...args: string[]) => spawnSync(process.execPath, ['--import', 'tsx', 'scripts/translate-harness.ts', ...args], {

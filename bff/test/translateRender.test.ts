@@ -86,21 +86,118 @@ test('no report entries for regions with nothing to say', async () => {
   }
 });
 
-test('the report records the glyph size after scaling', async () => {
+test('the report records a readable glyph size instead of scaling below the floor', async () => {
   const before = await page({ bubble: true });
   const report: GroupReport[] = [];
   await renderPage(before, [region({ text: 'A very long translation. '.repeat(100) })], 'en', FIXTURE_FONTS, report);
   assert.equal(report.length, 1);
   const entry = report[0];
-  assert.equal(entry.outcome, 'scaled');
-  assert.equal(entry.size, 9);
-  assert.ok(entry.glyphPx !== null && entry.glyphPx > 0 && entry.glyphPx < entry.size);
+  assert.equal(entry.outcome, 'boxed');
+  assert.ok(entry.size !== null && entry.size >= 12);
+  assert.ok(entry.glyphPx !== null && entry.glyphPx >= 12);
   assert.ok(entry.textRect && entry.room);
   assert.ok(entry.textRect[2] - entry.textRect[0] <= entry.room[0]);
-  assert.ok(entry.textRect[3] - entry.textRect[1] <= entry.room[1]);
+  // At the area cap, vertical overflow is accepted instead of shrinking the glyphs.
 });
 
-test('a bubble with no room for text is left as drawn', async () => {
+test('sizeFloor follows the short page side and has a twelve pixel minimum', () => {
+  assert.equal(typeof renderer.sizeFloor, 'function');
+  for (const [w, h, want] of [[1414, 2000, 21], [400, 300, 12], [800, 20000, 12]]) {
+    assert.equal(renderer.sizeFloor(w, h), want, `${w} × ${h}`);
+  }
+});
+
+test('chooseTextFit never measures below an explicit minimum size', async () => {
+  for (const cjk of [false, true]) {
+    const sizes: number[] = [];
+    const fit = await renderer.chooseTextFit(30, 30, 5, cjk, async (size) => {
+      sizes.push(size);
+      return { width: 40, height: 40 };
+    }, 21);
+    assert.ok(sizes.length > 0);
+    assert.ok(sizes.every((size) => size >= 21), `measured sizes: ${sizes}`);
+    assert.equal(fit.size, 21);
+    assert.equal(fit.fits, false);
+  }
+});
+
+test('text is never drawn under the size floor', async () => {
+  const report: GroupReport[] = [];
+  await renderPage(await page({ bubble: true }), [region({ text: 'A very long translation. '.repeat(100) })],
+    'en', FIXTURE_FONTS, report);
+  assert.equal(report.length, 1);
+  assert.ok(report[0].glyphPx !== null && report[0].glyphPx >= 12, `glyph size: ${report[0].glyphPx}`);
+});
+
+test('text that cannot fit at the floor gets a box over its source', async () => {
+  const report: GroupReport[] = [];
+  await renderPage(await page({ bubble: true }), [region({ text: 'A very long translation. '.repeat(100) })],
+    'en', FIXTURE_FONTS, report);
+  const entry = report[0];
+  assert.equal(entry.outcome, 'boxed');
+  assert.equal(entry.size, 12);
+  assert.equal(entry.glyphPx, 12);
+  assert.ok(entry.mask && entry.paint && entry.room && entry.textRect);
+  assert.notDeepEqual(entry.paint, entry.mask.bounds, 'the bubble mask is not painted');
+  const [x0, y0, x1, y1] = entry.paint;
+  assert.ok(x0 <= 119 && y0 <= 109 && x1 >= 281 && y1 >= 191, 'covers the caption-style padded source box');
+  assert.equal(TEXT_BOX[0] - x0, x1 - TEXT_BOX[2], 'grows evenly on the horizontal axis');
+  assert.equal(TEXT_BOX[1] - y0, y1 - TEXT_BOX[3], 'grows evenly on the vertical axis');
+  assert.ok(x0 >= 0 && y0 >= 0 && x1 <= W && y1 <= H);
+  assert.ok((x1 - x0) * (y1 - y0) <= 30000, 'box covers at most a quarter of the page');
+  assert.ok((x1 - x0 + 2) * (y1 - y0 + 2) > 30000, 'growth reaches the cap when text still overflows');
+  assert.ok(entry.textRect[3] - entry.textRect[1] > entry.room[1], 'overflow is accepted at the cap');
+});
+
+test('a boxed caption grows from an edge while staying on the page', async () => {
+  const report: GroupReport[] = [];
+  const before = await svgPage('<rect x="0" y="0" width="45" height="25" fill="black"/>');
+  const out = await renderPage(before, [region({ box: [0, 0, 50, 30], text: 'A long caption. '.repeat(100) })],
+    'en', FIXTURE_FONTS, report);
+  const entry = report[0];
+  assert.equal(entry.outcome, 'boxed');
+  assert.equal(entry.mask, null);
+  assert.equal(entry.glyphPx, 12);
+  assert.ok(entry.paint && entry.room);
+  const [x0, y0, x1, y1] = entry.paint;
+  assert.deepEqual([x0, y0], [0, 0]);
+  assert.ok(x1 >= 58 && y1 >= 38 && x1 <= W && y1 <= H);
+  assert.ok(x1 * y1 <= 30000);
+  assert.ok((x1 + 1) * (y1 + 1) > 30000);
+  assert.deepEqual([(await sharp(out.buffer).metadata()).width, (await sharp(out.buffer).metadata()).height], [W, H]);
+});
+
+test('a standard page boxes a caption at the twenty-one pixel floor', async () => {
+  const report: GroupReport[] = [];
+  const before = await svgPage('<rect x="90" y="90" width="40" height="20" fill="black"/>', 1414, 2000);
+  await renderPage(before, [region({ box: [80, 80, 140, 120], text: 'A long caption. '.repeat(10), letter: 5 })],
+    'en', FIXTURE_FONTS, report);
+  const entry = report[0];
+  assert.equal(entry.outcome, 'boxed');
+  assert.equal(entry.size, 21);
+  assert.equal(entry.glyphPx, 21);
+  assert.ok(entry.paint && entry.room && entry.textRect);
+  assert.ok(entry.textRect[2] - entry.textRect[0] <= entry.room[0]);
+  assert.ok(entry.textRect[3] - entry.textRect[1] <= entry.room[1], 'growth stops with a fitting box before the cap');
+  assert.ok((entry.paint[2] - entry.paint[0]) * (entry.paint[3] - entry.paint[1]) < 707000);
+});
+
+test('the box cap also limits caption padding that starts above a quarter of the page', async () => {
+  const report: GroupReport[] = [];
+  await renderPage(await page({ bubble: false }), [region({ box: [100, 80, 300, 220],
+    text: 'A very long translation. '.repeat(100) })], 'en', FIXTURE_FONTS, report);
+  const entry = report[0];
+  assert.equal(entry.outcome, 'boxed');
+  assert.equal(entry.glyphPx, 12);
+  assert.ok(entry.paint);
+  const [x0, y0, x1, y1] = entry.paint;
+  assert.ok((x1 - x0) * (y1 - y0) <= 30000, `paint box: ${entry.paint}`);
+  assert.ok(x0 <= 100 && y0 <= 80 && x1 >= 300 && y1 >= 220, 'the source still fits below the cap');
+});
+
+test('a bubble too small for readable text gets a box over its source, never a blank bubble', async () => {
+  // Before the room was chosen first, this bubble was painted blank; then it kept its Japanese. With the size floor,
+  // text that can't fit is set at the floor in a box over the source, and the bubble's own shape is not painted.
   const before = await sharp(Buffer.from(`<svg width="400" height="300" xmlns="http://www.w3.org/2000/svg">
     <rect width="400" height="300" fill="white"/>
     <rect x="160" y="143" width="80" height="14" fill="white" stroke="black" stroke-width="2"/>
@@ -108,16 +205,16 @@ test('a bubble with no room for text is left as drawn', async () => {
   </svg>`)).png().toBuffer();
   const report: GroupReport[] = [];
   const out = await renderPage(before, [region({ box: [165, 145, 235, 155], letter: 3 })], 'en', FIXTURE_FONTS, report);
-  assert.equal(await ink(out.buffer, [162, 145, 238, 155]), await ink(before, [162, 145, 238, 155]), 'the original lettering is untouched');
   assert.equal(report.length, 1);
   const entry = report[0];
-  assert.equal(entry.outcome, 'no-room');
-  assert.ok(entry.mask);
-  assert.equal(entry.paint, null);
-  assert.equal(entry.room, null);
-  assert.equal(entry.size, null);
-  assert.equal(entry.glyphPx, null);
-  assert.equal(entry.textRect, null);
+  assert.equal(entry.outcome, 'boxed');
+  assert.ok(entry.mask, 'the bubble was found');
+  assert.ok(entry.paint, 'a box was painted');
+  const [x0, y0, x1, y1] = entry.paint;
+  assert.ok(x0 <= 165 && y0 <= 145 && x1 >= 235 && y1 >= 155, `the box covers the source: ${entry.paint}`);
+  assert.ok((entry.size ?? 0) >= renderer.sizeFloor(400, 300) && (entry.glyphPx ?? 0) >= renderer.sizeFloor(400, 300));
+  assert.ok(entry.textRect);
+  assert.ok(await ink(out.buffer, entry.paint) > 0, 'the box holds the translation, not a blank');
 });
 
 test('an open region returns when the page cap is fractional and rounds down', async () => {

@@ -32,7 +32,7 @@ export interface Region {
   letter: number;
 }
 
-export type GroupOutcome = 'fit' | 'scaled' | 'no-room' | 'sfx-skip';
+export type GroupOutcome = 'fit' | 'scaled' | 'boxed' | 'no-room' | 'sfx-skip';
 
 /** What happened to one group, in drawing order. Unused drawing measurements are null. */
 export interface GroupReport {
@@ -310,16 +310,16 @@ function textRooms(m: Mask, anchor: Region['box'], letter: number): Region['box'
 }
 
 /**
- * The largest integer lettering that fits. A floor based on padded OCR thickness scaled large scans into thin strips,
- * so the search goes down to nine. Words stay whole whenever they fit at a readable size: letting a break win on size
+ * The largest integer lettering that fits, down to the caller's minimum (nine for standalone callers).
+ * Words stay whole whenever they fit at a readable size: letting a break win on size
  * alone hyphenated short words in narrow bubbles ("Do-cto-rs…", Black Jack ni Yoroshiku vol. 1 p. 28), which a letterer
  * never does. Only a word too wide to sit whole at that size (a long name, a run of digits) is broken.
  */
 export async function chooseTextFit<T extends { width: number; height: number }>(
   w: number, h: number, letter: number, cjk: boolean,
   measure: (size: number, wrap: 'word' | 'word-char' | 'char') => Promise<T>,
+  floor = 9,
 ) {
-  const floor = 9;
   const cap = Math.max(floor, Math.min(Math.round(letter * 0.9), Math.round(h * 0.6)));
   const search = async (mode: 'word' | 'word-char' | 'char', min: number) => {
     let lo = min, hi = cap;
@@ -336,13 +336,18 @@ export async function chooseTextFit<T extends { width: number; height: number }>
   const fallback = async (mode: 'word-char' | 'char') => ({ measured: await measure(floor, mode), size: floor, wrap: mode, fits: false });
   if (cjk) return await search('char', floor) ?? fallback('char');
   // About the original glyph height: `letter` is the padded line thickness, roughly 2.6 times the glyph.
-  const readable = Math.max(12, Math.round(letter * 0.3));
+  const readable = Math.max(floor, 12, Math.round(letter * 0.3));
   const word = await search('word', floor);
   if (word && word.size >= readable) return word;
   return await search('word-char', readable) ?? word ?? fallback('word-char');
 }
 
-async function fitText(text: string, dark: boolean, font: string, w: number, h: number, letter: number, cjk: boolean) {
+/** A webtoon uses its width, so its length cannot make the lettering floor enormous. */
+export function sizeFloor(pageW: number, pageH: number): number {
+  return Math.max(12, Math.round(0.0075 * Math.min(pageW, pageH) * 2));
+}
+
+async function fitText(text: string, dark: boolean, font: string, w: number, h: number, letter: number, cjk: boolean, floor: number) {
   const markup = `<span foreground="${dark ? 'white' : 'black'}">${esc(text)}</span>`;
   // Pango's word wrap can draw a line a pixel wider than the width it was given (353 px for 352 at some sizes, Black Jack
   // ni Yoroshiku vol. 1 p. 31). Such a size counted as not fitting, and since fitting is then not monotonic, the search
@@ -352,11 +357,10 @@ async function fitText(text: string, dark: boolean, font: string, w: number, h: 
     const t = await sharp({ text: { text: markup, font: `${font} ${size}`, width: layout, dpi: 72,
       align: 'centre', wrap, rgba: true } }).png().toBuffer({ resolveWithObject: true });
     return { ...t, width: t.info.width, height: t.info.height };
-  });
+  }, floor);
   const t = choice.measured;
-  if (choice.fits) return { ...t, size: choice.size, fits: true, preW: t.info.width };
-  const fit = await sharp(t.data).resize({ width: w, height: h, fit: 'inside' }).png().toBuffer({ resolveWithObject: true });
-  return { ...fit, size: choice.size, fits: false, preW: t.info.width };
+  // A non-fitting bitmap stays at the floor: renderPage gives it a box rather than shrinking its glyphs.
+  return { ...t, size: choice.size, fits: choice.fits };
 }
 
 /** Shared mask pixels over the smaller mask's pixel count, in page coordinates. */
@@ -381,6 +385,7 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
   await registerFonts(fontDir);
   const meta = await sharp(bytes).metadata();
   const W = meta.width ?? 0, H = meta.height ?? 0;
+  const floor = sizeFloor(W, H);
   const data = await sharp(bytes).removeAlpha().toColourspace('srgb').raw().toBuffer();
   const px: Px = { data, W, H };
   const [, font] = fontFor(lang);
@@ -420,41 +425,79 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
       paint: null, room: null, size: null, glyphPx: null, textRect: null,
     } : undefined;
     if (entry) report!.push(entry);
+    const anchor: Region['box'] = [Math.min(...g.map((s) => s.box[0])), Math.min(...g.map((s) => s.box[1])),
+      Math.max(...g.map((s) => s.box[2])), Math.max(...g.map((s) => s.box[3]))];
+    const pad = Math.round(Math.min(anchor[2] - anchor[0], anchor[3] - anchor[1]) * 0.12) + 4;
+    const caption: Region['box'] = [Math.max(0, anchor[0] - pad), Math.max(0, anchor[1] - pad),
+      Math.min(W, anchor[2] + pad), Math.min(H, anchor[3] + pad)];
     let areas: Region['box'][];
     if (first.mask) {
       const { mask } = first;
-      const anchor: Region['box'] = [Math.min(...g.map((s) => s.box[0])), Math.min(...g.map((s) => s.box[1])),
-        Math.max(...g.map((s) => s.box[2])), Math.max(...g.map((s) => s.box[3]))];
       areas = [...textRooms(mask, anchor, letter), innerRect(mask), centredRect(mask, 1), centredRect(mask, 1.5)];
     } else {
       // Not in a closed bubble: a caption or a sound effect drawn on the art. A few characters (咚咚, ドン) are a sound
       // effect, left as drawn; anything longer is a caption, set in a rounded box.
-      const { box, r } = first;
+      const { r } = first;
       if ([...r.source.replace(/[\s.…!?！？。、~～-]/g, '')].length <= 3) {
         if (entry) entry.outcome = 'sfx-skip';
         continue;
       }
-      const pad = Math.round(Math.min(box[2] - box[0], box[3] - box[1]) * 0.12) + 4;
-      const area: Region['box'] = [Math.max(0, box[0] - pad), Math.max(0, box[1] - pad), Math.min(W, box[2] + pad), Math.min(H, box[3] + pad)];
-      areas = [area];
+      areas = [caption];
     }
-    let chosen: { area: Region['box']; t: Awaited<ReturnType<typeof fitText>>; w: number; h: number } | undefined;
-    for (const area of areas) {
+    const measureArea = async (area: Region['box']) => {
       const aw = area[2] - area[0], ah = area[3] - area[1];
       const inner = Math.max(2, Math.round(Math.min(aw, ah) * 0.06));
       const w = aw - 2 * inner, h = ah - 2 * inner;
-      if (w < 8 || h < 8) continue;
-      const t = await fitText(text, first.bg.dark, font, w, h, letter, cjk);
+      if (w < 8 || h < 8) return undefined;
+      const t = await fitText(text, first.bg.dark, font, w, h, letter, cjk, floor);
+      return { area, t, w, h };
+    };
+    let chosen: Awaited<ReturnType<typeof measureArea>>;
+    for (const area of areas) {
+      const candidate = await measureArea(area);
+      if (!candidate) continue;
+      const { t, w, h } = candidate;
       const better = !chosen || (t.fits && !chosen.t.fits) || (t.fits === chosen.t.fits && (t.fits
         ? t.size > chosen.t.size || (t.size === chosen.t.size && w * h > chosen.w * chosen.h)
         : w > chosen.w || (w === chosen.w && w * h > chosen.w * chosen.h)));
-      if (better) chosen = { area, t, w, h };
+      if (better) chosen = candidate;
+    }
+    const boxed = !chosen?.t.fits;
+    if (boxed) {
+      // Grow the caption's padded source box equally in every direction, clipping each edge to the page.
+      // Find the largest integer growth that stays under the panel limit before measuring any larger box.
+      const cap = Math.floor(W * H * 0.25);
+      const areaOf = (b: Region['box']) => (b[2] - b[0]) * (b[3] - b[1]);
+      // If only the padding exceeds the cap, retain the source union and regrow the padding within the limit.
+      let base = areaOf(caption) > cap && areaOf(anchor) <= cap ? anchor : caption;
+      if (areaOf(base) > cap) {
+        // The cap also applies when the initial padding (or the source itself) already exceeds it.
+        const scale = Math.sqrt(cap / areaOf(base));
+        const w = Math.max(1, Math.floor((base[2] - base[0]) * scale));
+        const h = Math.max(1, Math.floor((base[3] - base[1]) * scale));
+        const x = base[0] + Math.floor((base[2] - base[0] - w) / 2);
+        const y = base[1] + Math.floor((base[3] - base[1] - h) / 2);
+        base = [x, y, x + w, y + h];
+      }
+      const grown = (p: number): Region['box'] => [Math.max(0, base[0] - p), Math.max(0, base[1] - p),
+        Math.min(W, base[2] + p), Math.min(H, base[3] + p)];
+      chosen = undefined;
+      let lo = 0, hi = Math.max(W, H);
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (areaOf(grown(mid)) <= cap) lo = mid; else hi = mid - 1;
+      }
+      for (let p = 0; ; p = Math.min(lo, Math.max(1, p * 2))) {
+        const candidate = await measureArea(grown(p));
+        if (candidate) chosen = candidate;
+        if (candidate?.t.fits || p === lo) break;
+      }
     }
     if (!chosen) continue;
     const { area, t } = chosen;
-    // Paint only once there is text to place, so an unusable room keeps the source lettering.
+    // A boxed fallback paints only its box, never the bubble mask.
     const { mask, bg } = first;
-    if (mask) {
+    if (mask && !boxed) {
       const ov = Buffer.alloc(mask.w * mask.h * 4);
       for (let k = 0; k < mask.w * mask.h; k++) {
         if (!mask.inside[k]) continue;
@@ -470,14 +513,20 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
     const left = area[0] + Math.round((area[2] - area[0] - t.info.width) / 2);
     const top = area[1] + Math.round((area[3] - area[1] - t.info.height) / 2);
     if (entry) {
-      entry.outcome = t.fits ? 'fit' : 'scaled';
+      entry.outcome = boxed ? 'boxed' : 'fit';
       entry.room = [chosen.w, chosen.h];
       entry.size = t.size;
-      // Match the assessment's one-decimal glyph estimate using the bitmap width before resizing.
-      entry.glyphPx = t.fits ? t.size : +(t.size * Math.min(1, t.info.width / Math.max(1, t.preW))).toFixed(1);
+      entry.glyphPx = t.size;
       entry.textRect = [left, top, left + t.info.width, top + t.info.height];
     }
-    comps.push({ input: t.data, left, top });
+    // Overflow at the cap may cross the page edge. Crop the bitmap to the page without rescaling any glyphs.
+    const x0 = Math.max(0, left), y0 = Math.max(0, top);
+    const x1 = Math.min(W, left + t.info.width), y1 = Math.min(H, top + t.info.height);
+    if (x1 > x0 && y1 > y0) {
+      const input = x0 === left && y0 === top && x1 - x0 === t.info.width && y1 - y0 === t.info.height ? t.data
+        : await sharp(t.data).extract({ left: x0 - left, top: y0 - top, width: x1 - x0, height: y1 - y0 }).png().toBuffer();
+      comps.push({ input, left: x0, top: y0 });
+    }
   }
   const img = sharp(bytes).composite(comps);
   const fmt = meta.format === 'png' ? 'png' : meta.format === 'webp' ? 'webp' : 'jpeg';
