@@ -1,0 +1,40 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+
+import pytest
+
+SCRIPT = Path(__file__).parents[1] / "bench.sh"
+
+
+@pytest.mark.parametrize("ray_existed", [False, True])
+def test_wrapper_contains_artifacts_and_restores_ray(tmp_path, ray_existed):
+    home = tmp_path / "home"
+    home.mkdir()
+    root = tmp_path / "root"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    # Fake only the external uv command; exercise the real shell environment/trap.
+    uv = fake_bin / "uv"
+    uv.write_text("#!/usr/bin/env python3\nimport os, json, pathlib, sys\n"
+                  "root = pathlib.Path(os.environ['VISION_BENCH_ROOT'])\n"
+                  "keys = ['UV_PROJECT_ENVIRONMENT', 'UV_CACHE_DIR', 'HF_HOME', 'TMPDIR', 'TORCH_HOME', 'RAY_TMPDIR']\n"
+                  "(root / 'observed.json').write_text(json.dumps({k: os.environ[k] for k in keys}))\n"
+                  "ray = pathlib.Path.home() / '.ray'\nray.mkdir(exist_ok=True)\n"
+                  "(ray / 'created').touch()\nsys.exit(7)\n")
+    uv.chmod(0o755)
+    if ray_existed:
+        (home / ".ray").mkdir()
+        (home / ".ray/keep").touch()
+    env = dict(HOME=str(home), VISION_BENCH_ROOT=str(root), PATH=str(fake_bin) + os.pathsep + os.environ["PATH"])
+    result = subprocess.run(["bash", str(SCRIPT), "fetch", "--help"], env=env, capture_output=True, text=True)
+    assert result.returncode == 7, result.stderr
+    observed = json.loads((root / "observed.json").read_text())
+    for key, suffix in {"UV_PROJECT_ENVIRONMENT": "venv", "UV_CACHE_DIR": "uv-cache", "HF_HOME": "hf",
+                        "TMPDIR": "tmp", "TORCH_HOME": "torch", "RAY_TMPDIR": "ray"}.items():
+        assert observed[key] == str(root / suffix)
+    assert (home / ".ray").exists() is ray_existed
+    if ray_existed:
+        assert (home / ".ray/keep").exists()
+    assert not (root / ".ray-created").exists()

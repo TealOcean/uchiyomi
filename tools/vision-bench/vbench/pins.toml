@@ -1,0 +1,70 @@
+# Only fetch --resolve freezes these pins. Empty hashes deliberately refuse use.
+[pins.layout-onnx]
+repo = "erdeneetemp/koharu-layout-highres-onnx"
+revision = "UNRESOLVED"
+source_revision = "main"
+[pins.layout-onnx.files]
+"model.onnx" = ""
+
+[pins.layout-torch]
+repo = "mayocream/koharu-layout-highres"
+revision = "UNRESOLVED"
+source_revision = "68077eb"
+[pins.layout-torch.files]
+"model.safetensors" = ""
+"config.json" = ""
+
+[pins.mocr-ar]
+repo = "muscgab/manga-ocr-ar-experimental"
+revision = "UNRESOLVED"
+source_revision = "main"
+[pins.mocr-ar.files]
+"model.safetensors" = ""
+"config.json" = ""
+"vocab.json" = ""
+"infer.py" = ""
+
+[pins.baberu]
+repo = "genshiai-daichi/baberu-ocr"
+revision = "UNRESOLVED"
+source_revision = "v1.2"
+[pins.baberu.files]
+"onnx/decoder_prefill_int8.onnx" = ""
+"onnx/decoder_step_int8.onnx" = ""
+"onnx/vision_fp16.onnx" = ""
+"onnx/vision_int4.onnx" = ""
+"tokenizer/vocab.json" = ""
+"tokenizer/tokenizer_config.json" = ""
+"config.json" = ""
+
+[pins.hayai]
+repo = "JustANormalTinkerer/hayai-ocr-v2.7-supernova"
+revision = "UNRESOLVED"
+source_revision = "main"
+[pins.hayai.files]
+"model.safetensors" = ""
+"config.json" = ""
+"configuration_hayai.py" = ""
+"modeling_hayai.py" = ""
+"preprocessor_config.json" = ""
+"processing_hayai.py" = ""
+"processor_config.json" = ""
+"tokenizer.json" = ""
+"tokenizer_config.json" = ""
+
+[pins.lama]
+repo = "mayocream/lama-manga"
+revision = "UNRESOLVED"
+source_revision = "main"
+[pins.lama.files]
+"lama-manga.safetensors" = ""
+"config.json" = ""
+
+# Archive URL and SHA-256 are read from the app's linux-arm64 pin at fetch time.
+[pins.paddle-pack]
+repo = "https://github.com/AngeloSha/uchiyomi"
+revision = "UNRESOLVED"
+source_revision = "translate-v1"
+[pins.paddle-pack.files]
+"ocr/rec.onnx" = ""
+"ocr/rec.txt" = ""

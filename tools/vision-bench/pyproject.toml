@@ -1,0 +1,15 @@
+[project]
+name = "vision-bench"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = ["pillow", "huggingface_hub"]
+
+[project.optional-dependencies]
+models = ["onnxruntime==1.32.0", "torch==2.15.0", "transformers", "ray[serve]==2.61.0"]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
