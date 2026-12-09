@@ -8,6 +8,7 @@ import logging
 import os
 import socket
 import threading
+import time
 
 from PIL import Image
 import pytest
@@ -341,6 +342,13 @@ def test_logs_have_no_secrets(running, caplog):
     page_id = post_page(fe)[1]["page_id"]
     patches(fe, page_id)
     request(fe, "GET", "/v1/health", key="wrong-key-value-that-is-long-enough")
+    # A request's log line is written after its reply is sent (its duration includes the reply), so the client can
+    # be answered before the server thread logs: wait for all three lines rather than racing them.
+    deadline = time.monotonic() + 5
+    wanted = ("POST /v1/pages 200", f"GET /v1/pages/{page_id}/patches 200", "GET /v1/health 401")
+    while time.monotonic() < deadline and not all(
+            any(r.getMessage().startswith(w) for r in list(caplog.records)) for w in wanted):
+        time.sleep(0.01)
     text = "\n".join(record.getMessage() for record in caplog.records)
     lines = [r.getMessage() for r in caplog.records if r.name == "vhelper.front"]
     assert any(line.startswith("POST /v1/pages 200") and "regions=2" in line for line in lines)
