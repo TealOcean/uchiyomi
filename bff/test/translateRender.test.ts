@@ -487,6 +487,34 @@ test('closed counters in Japanese lettering do not become the whole bubble', asy
   assert.ok(now < was / 2, `the squares are painted over with the bubble: ${was} -> ${now}`);
 });
 
+test('a small bubble holding a short line keeps its bubble and is translated', async () => {
+  // Proportions of a real one (OpenMantra tojime_no_siora p. 2): a 55 x 103 bubble, padded letter 38, two characters.
+  // A minimum of four letter squares refused it, and a short line with no bubble is left as a sound effect.
+  const before = await svgPage(`<rect width="800" height="600" fill="#888"/>
+    <ellipse cx="472" cy="300" rx="27" ry="51" fill="white" stroke="black" stroke-width="3"/>
+    <rect x="466" y="278" width="12" height="14" fill="black"/><rect x="468" y="302" width="8" height="18" fill="black"/>`, 800, 600);
+  const report: GroupReport[] = [];
+  await renderPage(before, [region({ box: [460, 272, 484, 326], letter: 38, source: 'あ？', text: 'Huh?' })], 'en',
+    FIXTURE_FONTS, report);
+  assert.equal(report.length, 1);
+  assert.ok(report[0].mask, 'the bubble is found');
+  assert.notEqual(report[0].outcome, 'sfx-skip');
+  assert.ok(report[0].textRect, 'the translation is drawn');
+});
+
+test('the counter of a letter drawn on the art is still not a bubble', async () => {
+  // 回 on grey art, no bubble: its white counters are closed shapes inside the text box. They must not be taken for a
+  // bubble at the one-letter-square floor; the text goes the caption way instead.
+  const before = await svgPage(`<rect width="800" height="600" fill="#888"/>
+    <rect x="380" y="260" width="64" height="64" fill="white" stroke="black" stroke-width="6"/>
+    <rect x="398" y="278" width="28" height="28" fill="#888" stroke="black" stroke-width="6"/>`, 800, 600);
+  const report: GroupReport[] = [];
+  await renderPage(before, [region({ box: [374, 254, 450, 330], letter: 76, source: '回回回回', text: 'Turn around' })], 'en',
+    FIXTURE_FONTS, report);
+  assert.equal(report.length, 1);
+  assert.equal(report[0].mask, null, `a letter counter became a bubble: ${JSON.stringify(report[0].mask)}`);
+});
+
 /** A high-resolution scan with one column in a tall speech bubble. */
 async function tallPage(rx: number, ry: number, colW: number): Promise<Buffer> {
   const letters = Array.from({ length: Math.floor(ry * 1.4 / 30) }, (_, i) =>

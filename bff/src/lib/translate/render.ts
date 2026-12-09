@@ -18,8 +18,9 @@ import sharp from 'sharp';
 /**
  * Bumped when the drawing changes: it is part of a translated page's image-cache key (routes/images.ts), so a copy drawn
  * by an older version is not served as current. The translations themselves are kept (pages.ts PIPELINE_VERSION).
+ * 3: rooms chosen before painting, non-bubble shapes refused, rooms grown from the text, tighter grouping, size floor.
  */
-export const RENDER_VERSION = 2;
+export const RENDER_VERSION = 3;
 
 export interface Region {
   box: [number, number, number, number];
@@ -207,8 +208,10 @@ function maskIn(px: Px, box: Region['box'], bg: [number, number, number], gx: nu
     }
   }
   if (mx1 < 0) return null;
-  // Letter interiors cannot hold the source. Compare dimensions, since OCR padding can cross a tight outline.
-  if (n < 4 * letter * letter || mx1 - mx0 + 1 < box[2] - box[0] || my1 - my0 + 1 < box[3] - box[1]) return null;
+  // Letter interiors cannot hold the source: a counter is narrower than the text box around its strokes. Compare
+  // dimensions, since OCR padding can cross a tight outline. The area floor is one padded letter square: at four, small
+  // bubbles holding a short line ("あれ？", OpenMantra) were refused and their text left untranslated.
+  if (n < letter * letter || mx1 - mx0 + 1 < box[2] - box[0] || my1 - my0 + 1 < box[3] - box[1]) return null;
   // A mask covering over a quarter of the page is a panel, so use the caption path.
   if (n > 0.25 * px.W * px.H) return null;
   // 4. A speech bubble holds its text and nothing else, and is not many times the size of it. A panel's light background
