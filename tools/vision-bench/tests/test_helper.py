@@ -261,3 +261,17 @@ def test_helper_rejects_remote_reader_without_reading_llm_environment(helper, mo
     monkeypatch.setattr(helper.os.environ, 'get', guarded)
     with pytest.raises(ValueError, match='reader'):
         helper.PageProcessor('qwen', 'torch-mps-compiled')
+
+
+def test_serve_loop_never_starts_process(helper, transport, monkeypatch, no_process_starts):
+    connection = Connection()
+    transport.accepts.append((1, connection))
+    monkeypatch.setattr(helper, 'peer_uid', lambda connection: os.getuid())
+    pages = []
+    def processor(page):
+        pages.append(page)
+        return {'layout_s': 0, 'loads': []}
+    helper.serve(transport.path, processor, 5)
+    assert pages == ['/synthetic/page.png']
+    assert json.loads(connection.output) == {'layout_s': 0, 'loads': []}
+    assert connection.closed and transport.entry[0] is None

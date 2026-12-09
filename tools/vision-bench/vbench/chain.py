@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 from PIL import Image
 
 from . import sets
-from .cleanup import processes as list_processes
+from .procs import list_processes
 from .fetch import bench_root
 from .footprint import footprint as physical_footprint
 from .ray_temp import ray_temp_dir
@@ -26,12 +26,18 @@ TRANSLATION_PROMPT = ('Translate the numbered Japanese lines into English. '
                       'Use the page image for context and preserve the line numbers.')
 
 
+def launch_helper(args):
+    """The chain's sole process start, replaceable by a fake launcher in tests."""
+    return subprocess.Popen(args)
+
+
 class HelperClient:
     """Reuse a listening helper; retain every child we start until it is reaped."""
-    def __init__(self, reader, idle_s, route):
+    def __init__(self, reader, idle_s, route, *, launcher=None):
         self.reader, self.idle_s, self.route = reader, idle_s, route
         self.socket = socket_path()
         self.process = None
+        self.launcher = launcher if launcher is not None else launch_helper
 
     def _connect(self):
         length = len(os.fsencode(self.socket))
@@ -58,7 +64,7 @@ class HelperClient:
                 if self.process is None or self.process.poll() is not None:
                     if cold:
                         raise RuntimeError(f'helper exited before its socket was ready (exit {self.process.poll()})') from None
-                    self.process = subprocess.Popen([
+                    self.process = self.launcher([
                         sys.executable, '-m', 'vbench.helper', '--socket', str(self.socket),
                         '--reader', self.reader, '--route', self.route, '--idle-s', str(self.idle_s)])
                     cold = True

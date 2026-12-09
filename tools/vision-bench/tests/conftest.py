@@ -50,3 +50,18 @@ def fake_model_source(tmp_path):
         _FAKES.add(path.resolve())
         return path
     return write
+
+
+@pytest.fixture
+def no_process_starts(monkeypatch):
+    """The only allowed launch is an explicit fake injected into HelperClient."""
+    import os
+    import subprocess
+    def forbidden(*args, **kwargs):
+        pytest.fail('unexpected process start')
+    monkeypatch.setattr(subprocess, 'Popen', forbidden)
+    monkeypatch.setattr(subprocess, 'run', forbidden)
+    monkeypatch.setattr(os, 'system', forbidden)
+    for name in dir(os):
+        if name.startswith(('spawn', 'posix_spawn', 'exec')):
+            monkeypatch.setattr(os, name, forbidden)

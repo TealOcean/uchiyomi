@@ -328,3 +328,44 @@ def test_clean_stage_reuses_task5_row_mask_and_window(scene, monkeypatch):
     for actual, wanted in zip(cleaned, expected, strict=True):
         np.testing.assert_array_equal(actual, wanted)
     assert cleaned[0][15, 100]  # SFX participates in the overlapping caption mask.
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='default inventory uses macOS libproc')
+@pytest.mark.parametrize('route', ['torch-mps-compiled', 'coreml-gpu-fp32'])
+def test_run_never_spawns_except_injected_helper(tmp_path, monkeypatch, no_process_starts, route):
+    from vbench import chain
+    monkeypatch.setenv('VISION_BENCH_ROOT', str(tmp_path))
+    monkeypatch.setattr(sets, 'REPO_ROOT', tmp_path / 'checkout')
+    monkeypatch.setattr(chain, 'physical_footprint', lambda pid: 0)
+    monkeypatch.setattr(chain.time, 'sleep', lambda seconds: None)
+    launches, clients = [], []
+    child = SimpleNamespace(poll=lambda: 0)
+    def launch(args):
+        launches.append(args)
+        child.poll = lambda: None
+        return child
+    class Connection:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def sendall(self, data): assert json.loads(data)['page'].endswith('p.png')
+        def makefile(self, mode):
+            return BytesIO(b'{"layout_s":0,"read_s":0,"clean_s":0,"loads":[]}\n')
+    real_client = chain.HelperClient
+    def factory(*args):
+        client = real_client(*args, launcher=launch)
+        # Real request, wait_cold and default inventory; only transport is fake.
+        def connect():
+            if client.process is None or client.process.poll() is not None:
+                raise FileNotFoundError()
+            child.poll = lambda: 0
+            return Connection()
+        monkeypatch.setattr(client, '_connect', connect)
+        clients.append(client)
+        return client
+    monkeypatch.setattr(chain, 'HelperClient', factory)
+    chain.run([tmp_path / 'p.png'], tmp_path / 'out', 'hayai', 0, 'idle', route, 1)
+    rows = [json.loads(line) for line in (tmp_path / f'out/chain-{route}-idle.jsonl').read_text().splitlines()]
+    assert [r['cold'] for r in rows if 'page' in r] == [True, True]
+    assert [r['sample'] for r in rows if 'sample' in r] == ['start', 'loaded', 'idle']
+    assert len(launches) == 2 and len(clients) == 1
+    assert all(args[1:3] == ['-m', 'vbench.helper'] for args in launches)
