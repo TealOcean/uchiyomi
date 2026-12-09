@@ -7,6 +7,8 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { OnBody, ProgressBar } from '@/components/ui';
 import { Row, RowBlock, RowGroup, SwitchRow, useAutosave } from '@/components/settings';
 import { t as tr } from '@/lib/i18n';
+import { keepHealth, type VisionAdmin } from '@/lib/translateVision';
+import { VisionHelperRow } from '@/components/TranslateVisionSettings';
 
 /** GET /api/admin/translate. */
 export interface TranslateEngine {
@@ -23,6 +25,8 @@ export interface TranslateEngine {
   external: boolean;
   error?: string;
   problem?: string | null;
+  /** The page-vision helper (workstream D); absent from a server before it. */
+  vision?: VisionAdmin;
 }
 
 const KEY = ['admin-translate'];
@@ -47,7 +51,11 @@ export function TranslateRow() {
   const [removing, setRemoving] = useState(false);
   if (!st || st.state === 'unsupported') return null;
   const call = (path: string, method: string, json?: unknown) =>
-    run(async () => { qc.setQueryData(KEY, await api<TranslateEngine>(path, { method, json })); });
+    run(async () => {
+      // These answers don't ask the page-vision helper: keep what the last GET found when its settings are the same.
+      const next = await api<TranslateEngine>(path, { method, json });
+      qc.setQueryData(KEY, (prev: TranslateEngine | undefined) => keepHealth(prev, next));
+    });
   const label = tr('Translate pages');
   const where = tr('Runs on this server: pages never leave it.');
 
@@ -63,6 +71,7 @@ export function TranslateRow() {
             {tr('Translation stopped.')} <span className="font-mono text-[10px] text-red-300/80">{st.problem}</span>
           </p>
         )}
+        {st.vision && <VisionHelperRow vision={st.vision} />}
         <button type="button" onClick={() => setRemoving(true)} className="mt-1 text-[11px] text-fog-500 underline-offset-2 hover:text-fog-300 hover:underline">
           {tr('Remove the translation engine')}
         </button>

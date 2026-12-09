@@ -104,8 +104,11 @@ function installed() {
   const { PACK_TAG, platformKey } = require('../src/lib/translate/pin') as typeof import('../src/lib/translate/pin');
   writeFileSync(join(dir, 'installed.json'), JSON.stringify({ tag: PACK_TAG, platform: platformKey(), size: 'small', at: new Date().toISOString() }));
 }
-const setHelper = (url: string | null, key: string | null) =>
-  q('UPDATE server_settings SET translate_vision_url = $1, translate_vision_key = $2 WHERE id = 1', [url, key]);
+/** The admin's helper settings, the key sealed as the admin route stores it (visionSettings.ts sealVisionKey). */
+const setHelper = (url: string | null, key: string | null) => {
+  const { sealVisionKey } = require('../src/lib/translate/visionSettings') as typeof import('../src/lib/translate/visionSettings');
+  return q('UPDATE server_settings SET translate_vision_url = $1, translate_vision_key = $2 WHERE id = 1', [url, key === null ? null : sealVisionKey(key)]);
+};
 
 /** The fake clock the queue's waits run on: a wait moves it on at once and is recorded. */
 let clock = 1_000_000;

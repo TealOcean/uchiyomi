@@ -7,6 +7,9 @@ import type { EngineSize } from '../lib/translate/pin';
 import { readerLang } from '../lib/translate/pages';
 import { RENDER_VERSION } from '../lib/translate/render';
 import { clearQueue, engineKey, pagesWanted, queueProblem, requestPages, translateOn } from '../lib/translate/queue';
+import { wakeVisionWait } from '../lib/translate/visionRetry';
+import { openVisionRow, sealVisionKey, storedVisionRow, visionSettings } from '../lib/translate/visionSettings';
+import { healthOnGet, helperHealth, planVisionSave, visionView } from './translateVision';
 
 /**
  * Translated pages (v0.85.0, opt-in): a member's reader asks for a chapter's pages in their language and reads which
@@ -39,7 +42,17 @@ async function bookStatus(bookId: string, lang: string) {
   return { available: true, problem: queueProblem(), pages, failed, pending: pagesWanted(bookId, lang) };
 }
 
-const adminStatus = async () => ({ enabled: await translateOn(), ...(await engineStatus()), problem: queueProblem() });
+/**
+ * Settings' answer. With `health`, the page-vision helper is asked how it is (by this server, never with its key in the
+ * answer) -- only on GET, and only with the engine ready (healthOnGet), so a download's 2 s poll and the answers to
+ * PUT, DELETE and download never wait on the helper: their `vision.health` is null.
+ */
+async function adminStatus(opts: { health?: boolean } = {}) {
+  const engine = await engineStatus();
+  const cfg = await visionSettings();
+  const health = cfg && opts.health && healthOnGet(engine.state) ? await helperHealth(cfg) : null;
+  return { enabled: await translateOn(), ...engine, problem: queueProblem(), vision: visionView(cfg, health, queueProblem()) };
+}
 
 export default async function translateRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate);
@@ -83,7 +96,7 @@ export default async function translateRoutes(app: FastifyInstance) {
 
   // ---- Admin -> Settings -> Translate pages ----
 
-  app.get('/api/admin/translate', { preHandler: requireAdmin }, adminStatus);
+  app.get('/api/admin/translate', { preHandler: requireAdmin }, () => adminStatus({ health: true }));
 
   /** Download the engine in the background (GET shows the progress). `size` overrides the one this machine picks. */
   app.post('/api/admin/translate/download', { preHandler: requireAdmin }, async (req, reply) => {
@@ -101,12 +114,33 @@ export default async function translateRoutes(app: FastifyInstance) {
     return adminStatus();
   });
 
-  /** The one switch. Off stops the engine and forgets what was waiting. */
+  /**
+   * The one switch (`enabled`; off stops the engine and forgets what was waiting), and the page-vision helper's address
+   * and key (`vision: {url, key}`, routes/translateVision.ts planVisionSave). Everything is checked before anything is
+   * written. A refusal is a fixed code: never the address or the key.
+   */
   app.put('/api/admin/translate', { preHandler: requireAdmin }, async (req, reply) => {
-    const enabled = (req.body as { enabled?: unknown } | undefined)?.enabled;
-    if (typeof enabled !== 'boolean') return reply.code(400).send({ error: 'bad_request' });
-    await q('UPDATE server_settings SET translate_pages = $1, updated_at = now() WHERE id = 1', [enabled]);
-    if (!enabled) { clearQueue(); stopEngine(); }
+    const body = (req.body ?? {}) as { enabled?: unknown; vision?: unknown };
+    const { enabled } = body;
+    if (enabled !== undefined && typeof enabled !== 'boolean') return reply.code(400).send({ error: 'bad_request' });
+    if (enabled === undefined && body.vision === undefined) return reply.code(400).send({ error: 'bad_request' });
+    let vision: { url: string | null; key: string | null } | null = null;
+    if (body.vision !== undefined) {
+      // The stored key opened, for a save that keeps it (one that won't open must be typed again).
+      const plan = planVisionSave(body.vision, openVisionRow(await storedVisionRow()));
+      if ('error' in plan) return reply.code(400).send({ error: plan.error });
+      vision = plan;
+    }
+    if (vision) {
+      await q('UPDATE server_settings SET translate_vision_url = $1, translate_vision_key = $2, updated_at = now() WHERE id = 1',
+        [vision.url, vision.key === null ? null : sealVisionKey(vision.key)]);
+      // Pages waiting out a backoff for the old settings are tried with the new ones now.
+      wakeVisionWait();
+    }
+    if (enabled !== undefined) {
+      await q('UPDATE server_settings SET translate_pages = $1, updated_at = now() WHERE id = 1', [enabled]);
+      if (!enabled) { clearQueue(); stopEngine(); }
+    }
     return adminStatus();
   });
 }
