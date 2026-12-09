@@ -257,9 +257,18 @@ Uchiyomi on the app server sends the page and gets back regions, masks and clean
     cold start after an idle stop.
   - Output: one table of per-page time for the whole chain against the owner's budget, plus confirmation of the
     reader.
+  - **Results 2026-12-09** ([results](../research/2026-12-vision-benchmark-results.md)): (b) and (c) pass, with
+    Hayai v2.7 as the reader (stylized captions CER 0.086) and manga-ocr-ar as runner-up. (a) finds 10 of 12 stylized
+    captions; both misses are the back-cover title. (d): cold 15 s, warm median 1.5 s with oMLX translating, but 3 of
+    19 caption-heavy pages take 3.2–8.6 s, all in cleanup. Recommended: go ahead with D after the owner rules on
+    those two misses. Ray Serve was dropped for one helper process.
 - **D. Page-vision helper on the GPU host (only if C passes).** Design below.
 
 #### D: helper design (Ray Serve, native on the GPU host)
+
+> **Superseded in part (2026-12-09):** Ray Serve is dropped; the helper is one process holding all three models, with
+> Hayai v2.7 as the reader, served over HTTPS through the existing reverse proxy with a required API key. See the
+> benchmark results' "What D inherits".
 
 - **Why native:** Docker on a Mac runs Linux VMs, which can't reach Metal (Docker Desktop and OrbStack have no GPU passthrough, and
   Podman's Vulkan route doesn't serve PyTorch or onnxruntime models). In Docker on the CPU, the layout model is the
