@@ -77,3 +77,24 @@ def test_leftover_in_the_group_is_killed_after_the_child_exits(tmp_path):
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 1 and "leftovers" in result.stderr
     assert not alive(wait_for(pidfile))
+
+
+def test_footprint_cap_trips_on_touched_memory():
+    # Footprint counts every touched page; 30 x 100 MB passes a 1 GB cap well before the hog finishes.
+    result = watch(1, sys.executable, "-c", HOG)
+    assert result.returncode == 137 and "footprint" in result.stderr and "over cap" in result.stderr
+
+
+def test_unreadable_footprint_of_a_live_child_counts_as_over_the_cap(tmp_path):
+    pidfile = tmp_path / "pid"
+    result = subprocess.run([sys.executable, str(WATCHDOG), "100", sys.executable, "-c", SLEEPER, str(pidfile)],
+                            capture_output=True, text=True, timeout=30,
+                            env={**os.environ, "WATCHDOG_FAIL_FOOTPRINT": "1"})
+    assert result.returncode == 137 and "inf GB over cap" in result.stderr
+    assert not alive(wait_for(pidfile))
+
+
+def test_footprint_reads_this_process():
+    sys.path.insert(0, str(WATCHDOG.parent))
+    import watchdog
+    assert 10 * 2**20 < watchdog.footprint(os.getpid()) < 4 * 2**30
