@@ -3,6 +3,7 @@ LaunchAgents and Logs folders. `launchctl` and `uv` are fakes on PATH that recor
 domain, no network, no uv."""
 
 import hashlib
+import inspect
 import os
 from pathlib import Path
 import plistlib
@@ -18,6 +19,8 @@ import pytest
 from vhelper import installer, plists, uninstall
 from vhelper.config import Config
 from vhelper.front import config_from_root, read_env_file
+from vhelper.lifecycle import Lifecycle
+from vhelper.pages import DRAIN_S
 
 HELPER = Path(__file__).resolve().parents[1]
 INSTALL = HELPER / "install.sh"
@@ -48,7 +51,7 @@ def test_render_front(tmp_path):
     assert plist["Label"] == LABEL
     assert plist["ProgramArguments"] == [str(root / "venv/bin/python"), "-m", "vhelper.front", "--root", str(root)]
     assert plist["KeepAlive"] is True and plist["RunAtLoad"] is True
-    assert plist["ExitTimeOut"] == 30  # Above the front end's 20 s drain of step-2 work on stop.
+    assert plist["ExitTimeOut"] == 30  # Above the front end's drain of step-2 work on stop; see the next test.
     assert "LimitLoadToSessionType" not in plist
     assert plist["WorkingDirectory"] == str(root / "code/tools/vision-helper")
     logs = home / "Library/Logs" / LABEL
@@ -56,6 +59,14 @@ def test_render_front(tmp_path):
     assert plist["StandardOutPath"] != plist["StandardErrorPath"]
     assert plist["EnvironmentVariables"] == environment(root)
     assert KEY.encode() not in data
+
+
+def test_stop_fits_exit_timeout(tmp_path):
+    """Stop's worst case: the drain, then up to the worker's stop timeout from SIGTERM to SIGKILL, then about 5 s
+    of HTTP shutdown, all within launchd's ExitTimeOut, after which launchd kills the front end."""
+    exit_timeout = plistlib.loads(plists.render(cfg(tmp_path / "root"), "front", home=tmp_path / "home"))["ExitTimeOut"]
+    stop_timeout = inspect.signature(Lifecycle).parameters["stop_timeout"].default
+    assert DRAIN_S + stop_timeout + 5 <= exit_timeout
 
 
 def test_render_menu(tmp_path):
@@ -395,7 +406,7 @@ def shell(tmp_path):
 printf '%s\\n' "$*" >> {shlex.quote(str(calls / "launchctl"))}
 case "$1" in
   print) exit 113 ;;
-  print-disabled) exit 0 ;;
+  print-disabled) if [ -f {shlex.quote(str(calls / "disabled"))} ]; then cat {shlex.quote(str(calls / "disabled"))}; fi; exit 0 ;;
 esac
 exit 0
 """)
@@ -494,7 +505,28 @@ def test_install_creates_and_lists_everything(shell):
     # Both agents loaded through the fake launchctl: a fresh label needs only bootstrap, and an `enable` would
     # leave an override entry behind that uninstall can't delete.
     uid = os.getuid()
-    assert shell.launchctl() == [f"bootstrap gui/{uid} {agents / (label + '.plist')}" for label in (LABEL, MENU)]
+    assert shell.launchctl() == [f"print-disabled gui/{uid}",
+                                 *(f"bootstrap gui/{uid} {agents / (label + '.plist')}" for label in (LABEL, MENU))]
+
+
+@pytest.mark.parametrize("entry", [f'"{LABEL}" => disabled', f'"{MENU}" => true'])
+def test_install_refuses_a_disabled_label(shell, entry):
+    """A label still disabled (a Stop never undone, an uninstall that didn't finish) would make bootstrap fail
+    after everything is made: refused before anything is created, naming the way out."""
+    (shell.calls / "disabled").write_text(f'disabled services = {{\n\t"other" => disabled\n\t{entry}\n}}\n')
+    result = shell.install()
+    assert result.returncode != 0
+    label = entry.split('"')[1]
+    assert f"launchctl enable gui/{os.getuid()}/{label}" in result.stderr and "uninstall.sh" in result.stderr
+    assert not shell.root.exists() and not (shell.home / "Library").exists()
+    assert shell.launchctl() == [f"print-disabled gui/{os.getuid()}"]
+
+
+def test_install_passes_with_enabled_labels(shell):
+    (shell.calls / "disabled").write_text(
+        f'disabled services = {{\n\t"{LABEL}" => enabled\n\t"{MENU}" => false\n\t"{LABEL}x" => disabled\n}}\n')
+    result = shell.install()
+    assert result.returncode == 0, result.stderr
 
 
 def test_install_generates_a_key_and_prints_it_once(shell):
@@ -529,7 +561,7 @@ def test_failed_install_is_listed_and_uninstalls(shell):
     result = shell.install()
     assert result.returncode != 0
     assert not (shell.root / "helper.env").exists()
-    assert shell.launchctl() == []
+    assert shell.launchctl() == [f"print-disabled gui/{os.getuid()}"]  # The up-front check only: nothing loaded.
     listed = shell.manifest_paths()
     assert shell.root in listed and all(p == shell.root or shell.root in p.parents for p in listed)
     removed = shell.uninstall("--yes")

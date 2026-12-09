@@ -46,7 +46,7 @@ def render(cfg: Config, kind: str, home: Path | None = None) -> bytes:
     }
     if kind == "front":
         plist["KeepAlive"] = True
-        plist["ExitTimeOut"] = 30  # Stop lets step-2 work finish for up to 20 s (front.DRAIN_S) before it exits.
+        plist["ExitTimeOut"] = 30  # Stop: up to 15 s of drain (pages.DRAIN_S), 10 s of worker stop, HTTP shutdown.
     else:
         plist["LimitLoadToSessionType"] = "Aqua"
     return plistlib.dumps(plist, sort_keys=True)

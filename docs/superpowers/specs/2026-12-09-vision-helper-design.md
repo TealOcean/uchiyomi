@@ -146,7 +146,9 @@ page is in step 1 or 2; new pages start it again).
   the page as failed instead of waiting for the helper. Any other error in the model process (a model that fails to
   load, a Torch/MPS runtime error, anything unexpected) is answered 503 like a crash, and the model process is ended
   so the next page starts a fresh one; 503 also covers a model process that crashed, could not be reached or timed
-  out (review rounds 1 and 2, 2026-12-09).
+  out (review rounds 1 and 2, 2026-12-09). The same request (image and language, matched by sha256) failing that
+  way a second time in a row is answered 422, so a page that always fails is not retried forever, reloading the
+  models each time; any page read successfully, or a different page failing, resets it (review round 3).
 
 ### Menu bar app
 
@@ -165,8 +167,8 @@ page is in step 1 or 2; new pages start it again).
 - Status from the control socket every 5 s; the icon differs for each state.
 - **Start / Stop** turn the front end's login agent on and off. Stop ends the front end and the model process;
   uchiyomi then shows pages as waiting for the helper (owner, 2026-12-09). Before it exits, the front end refuses
-  reads still queued and gives cleanup already under way up to 20 s to finish and be fetched (launchd's ExitTimeOut is
-  30 s), so a Stop seldom costs a page its patches (review round 1). Stop lasts until Start, across logins
+  reads still queued and gives cleanup already under way up to 15 s to finish and be fetched (15 s, plus up to 10 s to stop the
+  model process, plus HTTP shutdown, fits launchd's ExitTimeOut of 30 s; review round 3), so a Stop seldom costs a page its patches (review round 1). Stop lasts until Start, across logins
   and reboots (my call): it uses `launchctl disable` plus `bootout`, Start `enable` plus `bootstrap`, and
   `uninstall.sh` clears the disabled entry and checks it is gone. A fresh install needs only `bootstrap`.
 - **Unload models now** sends `unload`; the front end stays up.

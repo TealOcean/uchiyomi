@@ -289,6 +289,64 @@ def test_worker_runtime_error_is_unavailable_and_replaced(parts):
     assert len(launcher.calls) == 2
 
 
+def fail_reads_of(script, bodies):
+    """Make the worker answer `{error}` (not the page's) to a read of any of `bodies`; other reads succeed."""
+    original = script.handle
+
+    def failing(number, header, body):
+        if header.get("op") == "read" and body in bodies:
+            return {"error": "RuntimeError"}, b""
+        return original(number, header, body)
+    script.handle = failing
+
+
+def test_same_page_failing_twice_is_refused(parts):
+    """A page that fails in the worker every time would be retried forever, reloading the models each time: the
+    second failure in a row of the same request is answered 422, and then forgotten."""
+    script, launcher, lifecycle, _, dispatcher = parts()
+    fail_reads_of(script, {b"bad"})
+    with pytest.raises(Unavailable):  # First failure: maybe the helper's, so the page waits (503).
+        dispatcher.read("ja", b"bad")
+    assert lifecycle.state() == "idle"  # The worker was replaced.
+    with pytest.raises(Refused):  # The same page again: the page's fault after all (422).
+        dispatcher.read("ja", b"bad")
+    with pytest.raises(Unavailable):  # Forgotten once refused: a third try counts as a first failure again.
+        dispatcher.read("ja", b"bad")
+    assert dispatcher.waiting == 0
+
+
+def test_different_failing_pages_both_wait(parts):
+    """Two different pages failing in a row is a broken helper, not a bad page: both 503."""
+    script, _, _, _, dispatcher = parts()
+    fail_reads_of(script, {b"one", b"two"})
+    for body in (b"one", b"two", b"one"):
+        with pytest.raises(Unavailable):
+            dispatcher.read("ja", body)
+
+
+def test_same_bytes_in_another_language_is_another_request(parts):
+    """The hash covers the language as well as the image, so a page read in another language never matches."""
+    script, _, _, _, dispatcher = parts()
+    fail_reads_of(script, {b"bad"})
+    with pytest.raises(Unavailable):
+        dispatcher.read("ja", b"bad")
+    with pytest.raises(Unavailable):
+        dispatcher.read("ko", b"bad")
+
+
+def test_a_success_between_failures_resets(parts):
+    """Any page read successfully clears the remembered failure: the same page failing again is 503 once more."""
+    script, _, _, _, dispatcher = parts()
+    fail_reads_of(script, {b"bad"})
+    with pytest.raises(Unavailable):
+        dispatcher.read("ja", b"bad")
+    assert dispatcher.read("ja", b"good")["regions"]
+    with pytest.raises(Unavailable):
+        dispatcher.read("ja", b"bad")
+    with pytest.raises(Refused):
+        dispatcher.read("ja", b"bad")
+
+
 def test_idle_exit_noticed(parts):
     script, launcher, lifecycle, store, dispatcher = parts(idle_s=0.3)
     page = dispatcher.read("ja", b"1")

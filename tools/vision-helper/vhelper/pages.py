@@ -5,6 +5,8 @@ before any step 2 (`clean`), since readings gate translation; an `unload` only o
 when no page has step-2 work left in the worker, a restart that fell due (restart cap, memory guard) ends it.
 
 An exception nobody expected fails only the job it came from (503) and is logged by type alone; the thread goes on.
+A read the worker fails (an `{error}` reply that isn't the page's) is 503, but the same request failing twice in a
+row is the page's fault after all: 422, so uchiyomi stops retrying a page that reloads the models every time.
 On close, reads still queued are refused and step-2 work queued or in flight gets up to DRAIN_S to finish, so the
 patches of a page translated across a Stop are kept.
 """
@@ -14,6 +16,7 @@ from collections import OrderedDict, deque
 from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+import hashlib
 import json
 import logging
 import secrets
@@ -25,7 +28,9 @@ from .lifecycle import Lifecycle, WorkerFailed
 log = logging.getLogger("vhelper.pages")
 
 RETENTION_S = 600.0
-DRAIN_S = 20.0  # Under the front end's launchd ExitTimeOut (30 s).
+# Stop's worst case: 15 s of drain, plus up to 10 s for the worker from SIGTERM to SIGKILL (Lifecycle's
+# stop_timeout), plus HTTP shutdown, fits launchd's ExitTimeOut of 30 s (plists.py) with margin.
+DRAIN_S = 15.0
 CAPACITY = 16
 MAX_WAITING = 8
 
@@ -126,6 +131,9 @@ class Dispatcher:
         self._closed = False  # nothing more runs
         self._thread = None
         self.pages_served = 0
+        # sha256 of the last read (language and image) the worker failed with an error that wasn't the page's.
+        # Only the dispatcher thread touches it.
+        self._last_failed: bytes | None = None
 
     @property
     def waiting(self) -> int:
@@ -266,6 +274,7 @@ class Dispatcher:
 
     def _read(self, job: _Read):
         page_id = secrets.token_urlsafe(16)
+        request = hashlib.sha256(job.lang.encode() + b"\0" + job.body).digest()
         try:
             try:
                 reply, data = self.lifecycle.call({"op": "read", "page_id": page_id, "lang": job.lang}, job.body,
@@ -274,6 +283,10 @@ class Dispatcher:
                     if reply.get("page") is True:
                         raise Refused("worker refused the page")
                     self.lifecycle.stop()  # A broken worker: the next page starts a fresh one, as after a crash.
+                    if self._last_failed == request:  # Twice in a row: the page, so stop it being retried.
+                        self._last_failed = None
+                        raise Refused("worker failed the page twice")
+                    self._last_failed = request
                     raise Unavailable("worker failed")
                 regions = json.loads(data)
                 if not isinstance(regions, list):
@@ -287,6 +300,7 @@ class Dispatcher:
             self._release()
             job.future.set_exception(error)
             return
+        self._last_failed = None
         self.store.add(page_id)
         cleanable = any(region.get("cls") == "caption" for region in regions if isinstance(region, dict))
         if not cleanable:

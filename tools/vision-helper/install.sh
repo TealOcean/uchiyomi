@@ -95,6 +95,16 @@ if [[ -n "$weights_from" ]]; then
 fi
 command -v -- "$uv" >/dev/null || die "uv not found: $uv"
 launchctl=${LAUNCHCTL:-launchctl}
+uid=$(id -u)
+# A label still disabled (a Stop never undone) would make bootstrap fail once everything is made. Same match as
+# uninstall.py's _disabled: `"<label>" => disabled` (or `=> true` on older macOS).
+disabled=$("$launchctl" print-disabled "gui/$uid") || die "launchctl print-disabled gui/$uid failed"
+for each in "$label" "$menu_label"; do
+  pattern="\"${each//./\\.}\"[[:space:]]*=>[[:space:]]*(disabled|true)([^A-Za-z0-9_]|\$)"
+  if [[ "$disabled" =~ $pattern ]]; then
+    die "launchd lists $each as disabled; run: launchctl enable gui/$uid/$each (or uninstall.sh for the old install)"
+  fi
+done
 
 # From here on every path is written to the manifest before it is made.
 mkdir -- "$root"
@@ -162,7 +172,6 @@ record "$agents/$label.plist"
 record "$agents/$menu_label.plist"
 HOME="$home" installer plists --root "$root"
 
-uid=$(id -u)
 # A fresh label needs only bootstrap; `enable` would leave an override entry that launchctl can't delete.
 "$launchctl" bootstrap "gui/$uid" "$agents/$label.plist"
 if ! "$launchctl" bootstrap "gui/$uid" "$agents/$menu_label.plist"; then
