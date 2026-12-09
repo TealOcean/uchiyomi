@@ -74,6 +74,11 @@ class Lifecycle:
             return self._footprint_gb if self._alive() else None
 
     @property
+    def closing(self) -> bool:
+        """True once `close()` has begun: a failure from then on is the Stop's, not a page's."""
+        return self._closed
+
+    @property
     def restart_due(self) -> bool:
         return self._restart_due
 
@@ -108,6 +113,10 @@ class Lifecycle:
             self._process = process
             self._loaded_at = datetime.now(UTC).isoformat(timespec="seconds")
             self._footprint_gb = None
+            closed = self._closed  # Set under this lock by close(), which then sees this process or none.
+        if closed:  # close() ran during the launch and missed this process: end it here.
+            self.stop()
+            raise WorkerFailed("front end closing")
         self._pages = 0
         self._restart_due = False
         try:
@@ -205,8 +214,8 @@ class Lifecycle:
         """From any thread: nothing starts a worker afterwards, and an op in flight is broken off (socket shut down,
         worker terminated). The thread that owns the lifecycle then calls `stop()` to release the rest; closing the
         socket here could pull its file descriptor from under that thread's blocked read."""
-        self._closed = True
         with self._lock:
+            self._closed = True
             connection, process = self._connection, self._process
         if connection is not None:
             try:

@@ -174,7 +174,9 @@ class Worker:
         lang = header.get("lang")
         if lang not in LANGS:
             raise PageError("ValueError")  # Unsupported language.
-        image = _decode(body)  # Refused before any model loads.
+        # Refused before this op loads anything; but the front end sends `load` first, so a page it sends is checked
+        # only after the models have loaded.
+        image = _decode(body)
         predict, reader, _ = self._load()
         tensor, resized = layout.preprocess(image)
         rows = layout.postprocess(*predict(tensor), image.size, resized)

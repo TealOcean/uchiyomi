@@ -32,8 +32,9 @@ log = logging.getLogger("vhelper.pages")
 RETENTION_S = 600.0
 # Stop's worst case, every wait at its coded bound: main's 1 s poll for the signal, 12 s of drain, 1 s for an op in
 # flight to read the worker's exit status, 2 x 5 s to stop the worker (Lifecycle's stop_timeout: SIGTERM, wait,
-# SIGKILL, wait; the worker exits on SIGTERM at once), 0.1 s for the HTTP server's poll and 2 x 1 s of thread joins
-# = 26.1 s, inside launchd's ExitTimeOut of 30 s (plists.py) by 3.9 s. test_install checks the sum.
+# SIGKILL, wait; a worker that has not exited 5 s after SIGTERM is killed), 0.1 s for the HTTP server's poll and
+# 2 x 1 s of thread joins = 26.1 s, inside launchd's ExitTimeOut of 30 s (plists.py) by 3.9 s. test_install checks
+# the sum.
 DRAIN_S = 12.0
 CAPACITY = 16
 MAX_WAITING = 8
@@ -334,6 +335,8 @@ class Dispatcher:
 
     def _count_failure(self, request, previous, cause):
         self.lifecycle.stop()  # A broken worker: the next page starts a fresh one, as after a crash.
+        if self.lifecycle.closing:  # A Stop broke the read: not the page's fault, so neither counted nor kept.
+            raise Unavailable("closing") from cause
         if previous == request:  # Twice in a row: the page, so stop it being retried (and forget it).
             raise Refused("worker failed the page twice") from cause
         self._last_failed = request

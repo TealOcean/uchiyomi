@@ -650,3 +650,48 @@ def test_close_gives_up_on_cleans_after_the_limit(parts):
     assert not closer.is_alive() and time.monotonic() - started < 5
     assert store.get(page["page_id"]) is None  # Failed: step 2 answers 404 rather than waiting.
     assert lifecycle.state() == "idle"
+
+
+def test_stop_breaking_a_retry_never_counts_against_the_page(parts):
+    """Fix 5.1: page P fails once at read (503); its retry's read is broken by close. That failure is the Stop's,
+    not the page's: 503 again, never 422."""
+    script, launcher, lifecycle, _, dispatcher = parts()
+    original = script.handle
+    fail_reads_of(script, {b"P"})
+    with pytest.raises(Unavailable):
+        dispatcher.read("ja", b"P")
+    script.handle = original
+    gate = script.gate("read")
+    with dispatcher.reserve() as ticket:
+        retry = dispatcher.submit(ticket, "ja", b"P")
+    assert script.arrived["read"].wait(5)
+    closer = threading.Thread(target=dispatcher.close, kwargs={"drain_s": 0.3})
+    closer.start()
+    # close() shuts the socket down before it terminates the worker, so the read is already broken here.
+    assert wait_until(lambda: launcher.processes[-1].terminated)
+    gate.set()
+    with pytest.raises(Unavailable):
+        retry.result(timeout=10)
+    closer.join(10)
+    assert not closer.is_alive() and dispatcher.waiting == 0
+
+
+def test_close_during_a_launch_stops_the_new_worker(root):
+    """Fix 5.2: close() racing a launch (here: called from inside it) leaves no worker running, and the op fails
+    at once rather than waiting out op_timeout."""
+    script = Script()
+    launcher = Launcher(script)
+    lifecycle = None
+
+    def launch(argv, env):
+        lifecycle.close()
+        return launcher(argv, env)
+    lifecycle = Lifecycle(config(root), launch, connect_timeout=5, op_timeout=30)
+    started = time.monotonic()
+    try:
+        with pytest.raises(WorkerFailed):
+            lifecycle.call({"op": "load"}, start=True)
+        assert time.monotonic() - started < 5
+        assert launcher.processes[0].terminated and lifecycle.state() == "idle"
+    finally:
+        lifecycle.stop()

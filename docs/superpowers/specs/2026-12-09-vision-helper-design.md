@@ -142,17 +142,18 @@ page is in step 1 or 2; new pages start it again).
   current page finish and restarts it.
 - **Crash:** a model process that dies mid-page fails that page with 503 and is started fresh on the next.
 - **Refused page:** only an error that comes from the page itself (image data that will not decode, over the pixel
-  limit, an unsupported language or format, or readings too big to send back) is answered 422, so uchiyomi records
-  the page as failed instead of waiting for the helper. Any other error in the model process (a model that fails to
-  load, a Torch/MPS runtime error, anything unexpected) is answered 503 like a crash, and the model process is ended
-  so the next page starts a fresh one; 503 also covers a model process that crashed, could not be reached or timed
-  out (review rounds 1 and 2, 2026-12-09). The models are loaded first, before the page is handed over: a load that
-  fails (an error, a crash, a timeout, a model process that can't start) is always 503 and never counts against the
-  page, so a broken helper leaves pages waiting rather than failing them one by one. Only a failure after the models
-  are ready (an error that isn't the page's, a crash such as running out of memory on a huge image, or a timeout)
-  counts, and only the same request (image and language, matched by sha256) failing that way twice in a row is
-  answered 422, so a page that always fails is not retried forever. Any other outcome in between (a success, a page
-  refusal, a different request failing, a load failure) resets it (review rounds 3 and 4).
+  limit, an unsupported language or format, or readings too big to send back) is answered 422, so uchiyomi records the
+  page as failed instead of waiting for the helper; it is found only after the models load, since they load first. Any
+  other error in the model process (a model that fails to load, a Torch/MPS runtime error, anything unexpected) is
+  answered 503 like a crash, and the model process is ended so the next page starts a fresh one; 503 also covers a
+  model process that crashed, could not be reached or timed out (review rounds 1 and 2, 2026-12-09). The models are
+  loaded first, before the page is handed over: a load that fails (an error, a crash, a timeout, a model process that
+  can't start) is always 503 and never counts against the page, so a broken helper leaves pages waiting rather than
+  failing them one by one. Only a failure after the models are ready (an error that isn't the page's, a crash such as
+  running out of memory on a huge image, or a timeout) counts, and only the same request (image and language, matched
+  by sha256) failing that way twice in a row is answered 422, so a page that always fails is not retried forever. Any
+  other outcome in between (a success, a page refusal, a different request failing, a load failure) resets it (review
+  rounds 3 and 4). A read broken by a Stop is 503 and never counts (review round 5).
 
 ### Menu bar app
 
