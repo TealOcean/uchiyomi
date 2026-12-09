@@ -44,8 +44,8 @@ TEST_DATABASE_URL=postgres://test:test@127.0.0.1:5432/uchiyomi_test npm test
 
 CI runs both suites (with a throwaway Postgres) on every pull request.
 
-The development stack keeps its pinned Supabase PostgreSQL 15 image so existing `yomi_pgdata` volumes keep
-working. Fresh volumes initialize with the image's `supabase_admin` role, then `deploy/dev-db/zz-uchiyomi.sh`
+The development stack runs a pinned Supabase PostgreSQL 17 image (Supabase publishes no 18). A `yomi_pgdata`
+volume made by the earlier PostgreSQL 15 image must be dumped and restored before it opens. Fresh volumes initialize with the image's `supabase_admin` role, then `deploy/dev-db/zz-uchiyomi.sh`
 creates the separate `yomi` login/database. The hook never runs for an existing cluster. To check both fresh
 initialization and existing data/configuration with disposable Docker volumes (also run by CI):
 

@@ -5,6 +5,7 @@
 ### Upgrading
 
 - **PostgreSQL 18 for the separate-database setups.** `deploy/docker-compose.external-db.yml`, `deploy/docker-compose.split.yml` and the CasaOS app now run `postgres:18-alpine` and mount its data at `/var/lib/postgresql` (where the 18 image keeps it). A PostgreSQL 16 data folder does not start under 18: before pulling, back up with `pg_dump`, and restore into the new, empty database afterwards. The all-in-one image already runs 18.
+- **Development stack: Supabase PostgreSQL 17** (`docker-compose.yml`; Supabase publishes no 18). A development volume from the earlier 15 image needs the same dump and restore.
 
 ## v0.111.1 — 2026-12-08
 

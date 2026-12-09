@@ -14,8 +14,8 @@ const compose = parseYaml(readFileSync(join(REPO, 'docker-compose.yml'), 'utf8')
 const service = compose.services['yomi-db'];
 const hook = './deploy/dev-db/zz-uchiyomi.sh:/docker-entrypoint-initdb.d/zz-uchiyomi.sh:ro';
 
-test('development database preserves PostgreSQL 15 volumes and uses the vendor bootstrap identity', () => {
-  assert.equal(service.image, 'supabase/postgres:15.8.1.085', 'a database major/image replacement needs a separate migration');
+test('development database runs Supabase PostgreSQL 17 and uses the vendor bootstrap identity', () => {
+  assert.equal(service.image, 'supabase/postgres:17.12.0.006', 'a database major/image replacement needs a separate migration');
   assert.equal(service.environment.POSTGRES_USER, 'supabase_admin');
   assert.equal(service.environment.POSTGRES_DB, 'postgres');
   assert.ok(service.volumes.includes(hook), 'the app role/database must be created after the vendor migrations');
@@ -23,7 +23,7 @@ test('development database preserves PostgreSQL 15 volumes and uses the vendor b
   assert.deepEqual(service.networks, ['yomi_internal']);
 });
 
-test('fresh initialization and existing PostgreSQL 15 data survive container recreation', {
+test('fresh initialization and existing PostgreSQL 17 data survive container recreation', {
   skip: process.env.TEST_DEV_DB_INIT === '1' ? false : 'set TEST_DEV_DB_INIT=1 to run isolated Docker initialization checks',
   timeout: 300_000,
 }, async (t) => {

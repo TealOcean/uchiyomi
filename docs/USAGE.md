@@ -56,7 +56,7 @@ the admin from a password you type, fixes volume ownership, and starts the devel
 `yomi-db`, `yomi-suwayomi`, `yomi-flaresolverr`). `yomi-app` is the same single container the install ships,
 built from source.
 
-For a source checkout, the development database stays on its existing PostgreSQL 15 image. A fresh volume
+For a source checkout, the development database runs Supabase PostgreSQL 17 (a volume from the earlier 15 image needs a dump and restore). A fresh volume
 now finishes initialization with the image's own bootstrap role before creating Uchiyomi's `yomi` database;
 existing volumes retain their data and configuration. If an earlier first start failed before creating that
 database, see the recovery notes in [Contributing](../CONTRIBUTING.md#tests) before touching its volume.
@@ -4278,7 +4278,7 @@ config archive, any admin-uploaded cover art will be missing even though the dat
 > Container names above are the shipped install: one app container named `uchiyomi`, plus `uchiyomi-db` on
 > the external-database layouts only. On the deprecated split layout the app container is `uchiyomi-bff`; if
 > you cloned the repo and run the development stack, they are `yomi-bff` and `yomi-db`. Substitute
-> accordingly. (The development stack also runs Postgres 15 rather than 16; the dumps are plain SQL, so they
+> accordingly. (The development stack runs Postgres 17 rather than 18; the dumps are plain SQL, so they
 > restore either way, but don't expect the two data directories to be interchangeable.)
 
 > Test your restore at least once, into a scratch database, while nothing is on fire. An untested backup is
