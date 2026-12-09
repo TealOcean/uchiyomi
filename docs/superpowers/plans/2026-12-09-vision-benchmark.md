@@ -38,6 +38,11 @@ translating**.
   `TORCH_HOME` and Ray's `_temp_dir` point inside it. If Ray still creates `~/.ray`, the run wrapper records whether it
   existed before and removes it afterwards only if the run created it. `rm -rf "$VISION_BENCH_ROOT"` undoes the kit.
 - Every downloaded model is pinned by repository, revision and SHA-256, and checked before use.
+- **Native third-party code (owner, 2026-12-09):** the pinned PyPI packages and the models run natively on the GPU
+  host for C only, inside `VISION_BENCH_ROOT`. Before any model repository's own code (such as manga-ocr-ar's
+  `infer.py`) runs, the controller reads it. Weights load from safetensors or ONNX only, never from pickle
+  (`torch.load` with `weights_only=True` if a format leaves no choice).
+- **Cleanup script (owner, 2026-12-09):** `cleanup.sh` undoes everything the kit created; see Task 1.
 - Licences: personal use only, so non-commercial and share-alike licences are acceptable (spec). JMangaBench's terms
   are checked before download; if they forbid local evaluation, skip it and record why.
 - Runs on the GPU host need a "heavy:" slot from The-Boss, at most 30 minutes each, naming the model, peak memory and
@@ -61,7 +66,7 @@ translating**.
 ### Task 1: Kit skeleton, pins and model fetch
 
 **Files:**
-- Create: `tools/vision-bench/pyproject.toml`, `uv.lock`, `README.md`, `bench.sh`
+- Create: `tools/vision-bench/pyproject.toml`, `uv.lock`, `README.md`, `bench.sh`, `cleanup.sh`
 - Create: `tools/vision-bench/vbench/pins.toml`, `vbench/pins.py`, `vbench/fetch.py`
 - Test: `tools/vision-bench/tests/test_pins.py`
 
@@ -84,10 +89,19 @@ Pins (revisions are resolved to commit hashes by `fetch.py --resolve` once, then
 | `lama` | `mayocream/lama-manga` | `lama-manga.safetensors`, `config.json` |
 | `paddle-pack` | uchiyomi's `translate-v1` pack, the `bff/src/lib/translate/pin.ts` URL and SHA-256 for linux-arm64 | the recogniser ONNX and its dictionary |
 
+- Produces: `cleanup.sh [--yes]`: dry run by default (prints what it would do); with `--yes`: (1) stops processes
+  whose command line contains `VISION_BENCH_ROOT` (SIGTERM, 10 s, then SIGKILL; never by name alone), (2) deletes
+  `VISION_BENCH_ROOT`, and `~/.ray` only if the run marker in the root says a kit run created it, (3) checks and
+  reports failure if any check fails: no such process, nothing listening on the Ray or Serve ports the kit used,
+  the root gone. It refuses an unset or empty `VISION_BENCH_ROOT`, `/`, or `$HOME` itself.
+
 - [ ] **Step 1: Write the failing tests**: `test_verify_accepts_matching_hash` (a temp file and its real hash),
   `test_verify_rejects_changed_file` (`PinMismatch` names the file and both hashes),
   `test_model_dir_requires_root` (`VISION_BENCH_ROOT` unset raises, with a message naming the variable),
-  `test_pins_file_names_no_private_host` (every URL in `pins.toml` is `huggingface.co` or `github.com`).
+  `test_pins_file_names_no_private_host` (every URL in `pins.toml` is `huggingface.co` or `github.com`);
+  `cleanup.sh` tests run it against a temp root with `HOME` set to a temp folder: the dry run deletes nothing; `--yes`
+  deletes the root, removes a temp `~/.ray` only when the marker says the kit made it, and refuses `/`, `$HOME` and
+  an unset root.
 - [ ] **Step 2: Run** `uv run --project tools/vision-bench pytest tools/vision-bench/tests/test_pins.py`: FAIL (no module).
 - [ ] **Step 3: Implement** `pins.py`, `fetch.py` (`huggingface_hub.snapshot_download` with `revision` and
   `allow_patterns`, then `verify`), `bench.sh`, and the README (what the kit is, the environment variables, the
