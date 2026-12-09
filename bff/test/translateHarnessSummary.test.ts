@@ -14,6 +14,7 @@ const group = (outcome: GroupReport['outcome'], glyphPx: number | null, outside 
   paint: outcome === 'sfx-skip' || outcome === 'no-room' ? null : [0, 0, 100, 100],
   room: glyphPx === null ? null : [80, 80], size: glyphPx, glyphPx,
   textRect: glyphPx === null ? null : [10, 10, 50, 50],
+  wrap: glyphPx === null ? null : 'word',
 });
 const page = (groups: GroupReport[], dropped: PageRecord['dropped'] = []): PageRecord => ({
   page: 'synthetic.png', width: 400, height: 300, ms: 10, groups, dropped,

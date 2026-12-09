@@ -60,6 +60,7 @@ test('the report says what happened to each group', async () => {
   assert.ok(entry.room && entry.room.every((side) => side >= 8));
   assert.ok(entry.size && entry.size >= 9);
   assert.equal(entry.glyphPx, entry.size);
+  assert.equal(entry.wrap, 'word');
   assert.ok(entry.textRect);
   const withoutReport = await renderPage(before, [region()], 'en', FIXTURE_FONTS);
   assert.deepEqual(out.buffer, withoutReport.buffer, 'reporting leaves the drawing unchanged');
@@ -72,7 +73,7 @@ test('the report records a skipped sound effect', async () => {
   assert.equal(report.length, 1);
   assert.deepEqual(report[0], {
     n: 1, source: 'ドン!', text: 'Boom!', letter: 15, dark: false, outcome: 'sfx-skip',
-    mask: null, paint: null, room: null, size: null, glyphPx: null, textRect: null,
+    mask: null, paint: null, room: null, size: null, glyphPx: null, textRect: null, wrap: null,
   });
   assert.equal(await ink(out.buffer, TEXT_BOX), await ink(before, TEXT_BOX));
 });
@@ -141,8 +142,6 @@ test('text that cannot fit at the floor gets a box over its source', async () =>
   assert.notDeepEqual(entry.paint, entry.mask.bounds, 'the bubble mask is not painted');
   const [x0, y0, x1, y1] = entry.paint;
   assert.ok(x0 <= 119 && y0 <= 109 && x1 >= 281 && y1 >= 191, 'covers the caption-style padded source box');
-  assert.equal(TEXT_BOX[0] - x0, x1 - TEXT_BOX[2], 'grows evenly on the horizontal axis');
-  assert.equal(TEXT_BOX[1] - y0, y1 - TEXT_BOX[3], 'grows evenly on the vertical axis');
   assert.ok(x0 >= 0 && y0 >= 0 && x1 <= W && y1 <= H);
   assert.ok((x1 - x0) * (y1 - y0) <= 30000, 'box covers at most a quarter of the page');
   assert.ok((x1 - x0 + 2) * (y1 - y0 + 2) > 30000, 'growth reaches the cap when text still overflows');
@@ -215,6 +214,114 @@ test('a bubble too small for readable text gets a box over its source, never a b
   assert.ok((entry.size ?? 0) >= renderer.sizeFloor(400, 300) && (entry.glyphPx ?? 0) >= renderer.sizeFloor(400, 300));
   assert.ok(entry.textRect);
   assert.ok(await ink(out.buffer, entry.paint) > 0, 'the box holds the translation, not a blank');
+});
+
+const intersects = (a: Region['box'], b: Region['box']) =>
+  a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+
+test('a box does not grow over a neighbouring bubble', async () => {
+  const before = await svgPage([
+    '<ellipse cx="100" cy="150" rx="30" ry="30" fill="white" stroke="black" stroke-width="4"/>',
+    '<rect x="92" y="144" width="16" height="12" fill="black"/>',
+    '<rect x="130" y="80" width="100" height="140" fill="white" stroke="black" stroke-width="4"/>',
+    '<rect x="170" y="135" width="20" height="30" fill="black"/>',
+  ].join(''));
+  const source: Region['box'] = [85, 140, 115, 160];
+  const neighbour: Region['box'] = [165, 130, 195, 170];
+  const report: GroupReport[] = [];
+  await renderPage(before, [region({ box: source, text: 'We need to help him now. '.repeat(100), letter: 12 }),
+    region({ box: neighbour, text: 'Hi', letter: 12 })], 'en', FIXTURE_FONTS, report);
+  assert.equal(report.length, 2);
+  const [boxed, other] = report;
+  assert.equal(boxed.outcome, 'boxed');
+  assert.ok(boxed.mask && boxed.paint && other.mask);
+  assert.equal(intersects(boxed.paint, other.mask.bounds), false,
+    `paint ${boxed.paint} must stop at mask ${other.mask.bounds}`);
+  assert.equal(intersects(boxed.paint, neighbour), false);
+  assert.ok(source[0] - boxed.paint[0] > boxed.paint[2] - source[2], 'the unblocked left side keeps growing');
+});
+
+test('a box blocked on one side keeps growing on the others', async () => {
+  const source: Region['box'] = [180, 130, 200, 170];
+  const neighbour: Region['box'] = [230, 0, 250, H];
+  const before = await svgPage('<rect x="184" y="134" width="12" height="32" fill="black"/>');
+  const report: GroupReport[] = [];
+  await renderPage(before, [region({ box: source, text: 'We need to help him now. '.repeat(100), letter: 15 }),
+    region({ box: neighbour, text: '' })], 'en', FIXTURE_FONTS, report);
+  assert.equal(report.length, 1);
+  const entry = report[0];
+  assert.equal(entry.outcome, 'boxed');
+  assert.equal(entry.size, 12);
+  assert.ok(entry.paint && entry.textRect && entry.room);
+  const [x0, y0, x1, y1] = entry.paint;
+  assert.equal(intersects(entry.paint, neighbour), false, `paint ${entry.paint} stays left of ${neighbour}`);
+  assert.equal(x1, neighbour[0], 'the right side refines its step to reach the neighbour');
+  assert.ok(x0 < 169 && y0 < 119 && y1 > 181, 'the other three sides keep growing beyond caption padding');
+  assert.ok(x0 >= 0 && y0 >= 0 && y1 <= H);
+  const width = x1 - x0, height = y1 - y0;
+  assert.ok(width * height <= 30000, `paint ${entry.paint} stays within the cap`);
+  assert.ok(x0 === 0 || (width + 1) * height > 30000, `left reaches the page or cap: ${entry.paint}`);
+  assert.ok(y0 === 0 || width * (height + 1) > 30000, `top reaches the page or cap: ${entry.paint}`);
+  assert.ok(y1 === H || width * (height + 1) > 30000, `bottom reaches the page or cap: ${entry.paint}`);
+  assert.ok(entry.textRect[3] - entry.textRect[1] > entry.room[1], 'overflow is accepted at the stopping point');
+});
+
+test('a later box does not paint over text already drawn', async () => {
+  // Below the first box's paint, its overflowing text protects the next group (p-201).
+  const before = await svgPage('<rect x="154" y="104" width="12" height="12" fill="black"/>' +
+    '<rect x="474" y="424" width="12" height="12" fill="black"/>', 800, 600);
+  const report: GroupReport[] = [];
+  const regions = [
+    region({ box: [150, 100, 170, 120], text: 'We need to help him now. '.repeat(100), letter: 10 }),
+    region({ box: [470, 420, 490, 440], text: 'We need to help him now. '.repeat(100), letter: 10 }),
+  ];
+  const out = await renderPage(before, regions, 'en', FIXTURE_FONTS, report);
+  assert.equal(report.length, 2);
+  const [first, second] = report;
+  assert.ok(first.paint && first.textRect && second.paint);
+  assert.ok(first.textRect[3] > first.paint[3], 'first text overflows beyond its paint');
+  assert.equal(second.outcome, 'boxed');
+  assert.equal(intersects(second.paint, first.textRect), false,
+    `later paint ${second.paint} must stop at prior text ${first.textRect}`);
+  const withoutReport = await renderPage(before, regions, 'en', FIXTURE_FONTS);
+  assert.deepEqual(out.buffer, withoutReport.buffer, 'prior drawing is protected even without a report');
+});
+
+test('boxed text keeps short words whole', async () => {
+  const before = await svgPage('<rect x="184" y="120" width="6" height="60" fill="black"/>');
+  const report: GroupReport[] = [];
+  await renderPage(before, [region({ box: [180, 115, 194, 185], letter: 8,
+    text: 'He needs surgery right now.' })], 'en', FIXTURE_FONTS, report);
+  const entry = report[0];
+  assert.equal(entry.outcome, 'boxed');
+  assert.equal(entry.wrap, 'word');
+  assert.ok(entry.room && entry.textRect);
+  assert.ok(entry.textRect[2] - entry.textRect[0] <= entry.room[0]);
+  assert.ok(entry.textRect[3] - entry.textRect[1] <= entry.room[1]);
+});
+
+test('a box hemmed in by neighbours still covers its source and draws at the floor', async () => {
+  const source: Region['box'] = [690, 980, 730, 1020];
+  // Empty translations still obstruct growth, without becoming drawn groups or masks.
+  const neighbours: Region['box'][] = [[600, 960, 820, 980], [600, 1020, 820, 1040],
+    [670, 960, 690, 1040], [730, 960, 750, 1040]];
+  const before = await svgPage('<rect x="700" y="990" width="20" height="20" fill="black"/>', 1414, 2000);
+  const report: GroupReport[] = [];
+  await renderPage(before, [region({ box: source, text: 'We need to help him now. '.repeat(100), letter: 10 }),
+    ...neighbours.map((box) => region({ box, text: '' }))], 'en', FIXTURE_FONTS, report);
+  assert.equal(report.length, 1);
+  const entry = report[0];
+  assert.equal(entry.outcome, 'boxed', 'a blocked translation is drawn, never left untranslated');
+  assert.equal(entry.size, 21);
+  assert.equal(entry.wrap, 'word-char');
+  assert.ok(entry.paint && entry.textRect && entry.room);
+  assert.ok(entry.paint[0] <= source[0] && entry.paint[1] <= source[1] &&
+    entry.paint[2] >= source[2] && entry.paint[3] >= source[3], 'the source is covered');
+  assert.ok(entry.textRect[3] - entry.textRect[1] > entry.room[1], 'overflow is accepted at the floor');
+  for (const neighbour of neighbours) {
+    assert.equal(intersects(entry.paint, neighbour), false, `paint ${entry.paint} must stop at source ${neighbour}`);
+  }
+  assert.deepEqual(entry.paint, source, 'only padding is removed when all four sides are blocked');
 });
 
 test('an open region returns when the page cap is fractional and rounds down', async () => {

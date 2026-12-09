@@ -49,6 +49,7 @@ export interface GroupReport {
   size: number | null;
   glyphPx: number | null;
   textRect: Region['box'] | null;
+  wrap: 'word' | 'word-char' | 'char' | null;
 }
 
 /** Fonts in the download's fonts/ folder, by the target language's script. */
@@ -350,20 +351,24 @@ export function sizeFloor(pageW: number, pageH: number): number {
   return Math.max(12, Math.round(0.0075 * Math.min(pageW, pageH) * 2));
 }
 
-async function fitText(text: string, dark: boolean, font: string, w: number, h: number, letter: number, cjk: boolean, floor: number) {
+async function fitText(text: string, dark: boolean, font: string, w: number, h: number, letter: number, cjk: boolean, floor: number, wrapAtFloor?: 'word' | 'word-char' | 'char') {
   const markup = `<span foreground="${dark ? 'white' : 'black'}">${esc(text)}</span>`;
   // Pango's word wrap can draw a line a pixel wider than the width it was given (353 px for 352 at some sizes, Black Jack
   // ni Yoroshiku vol. 1 p. 31). Such a size counted as not fitting, and since fitting is then not monotonic, the search
   // settled on a far smaller size. Laying out a little narrower than the room keeps that overhang inside it.
   const layout = Math.max(1, Math.floor(w * 0.96));
-  const choice = await chooseTextFit(w, h, letter, cjk, async (size, wrap) => {
+  const measure = async (size: number, wrap: 'word' | 'word-char' | 'char') => {
     const t = await sharp({ text: { text: markup, font: `${font} ${size}`, width: layout, dpi: 72,
       align: 'centre', wrap, rgba: true } }).png().toBuffer({ resolveWithObject: true });
     return { ...t, width: t.info.width, height: t.info.height };
-  }, floor);
+  };
+  // Box growth asks whether whole words fit at the floor; other paths keep their original size search.
+  const measured = wrapAtFloor ? await measure(floor, wrapAtFloor) : undefined;
+  const choice = measured ? { measured, size: floor, wrap: wrapAtFloor!, fits: measured.width <= w && measured.height <= h }
+    : await chooseTextFit(w, h, letter, cjk, measure, floor);
   const t = choice.measured;
   // A non-fitting bitmap stays at the floor: renderPage gives it a box rather than shrinking its glyphs.
-  return { ...t, size: choice.size, fits: choice.fits };
+  return { ...t, size: choice.size, fits: choice.fits, wrap: choice.wrap };
 }
 
 /** Shared mask pixels over the smaller mask's pixel count, in page coordinates. */
@@ -377,6 +382,8 @@ const overlap = (a: Mask, b: Mask) => {
   }
   return shared / Math.min(a.inside.reduce((n, p) => n + p, 0), b.inside.reduce((n, p) => n + p, 0));
 };
+const intersects = (a: Region['box'], b: Region['box']) =>
+  a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
 const middle = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1];
 
 /**
@@ -412,8 +419,15 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
     if (same) same.push(s); else groups.push([s]);
   }
 
+  // Include even untranslated/skipped source boxes. Masks are known before anything is drawn.
+  const neighbours = groups.map((g) => {
+    const members = new Set(g.map((s) => s.r));
+    return [...regions.filter((r) => !members.has(r)).map((r) => r.box),
+      ...groups.filter((other) => other !== g).flatMap((other) => other[0].mask ? [other[0].mask.bounds] : [])];
+  });
+  const drawn: Region['box'][] = [];
   const comps: sharp.OverlayOptions[] = [];
-  for (const g of groups) {
+  for (const [groupIndex, g] of groups.entries()) {
     const first = g[0];
     const text = g.map((s) => s.text).join(cjk ? '' : ' ');
     const letter = middle(g.map((s) => s.r.letter));
@@ -425,7 +439,7 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
         centroidInside: !!first.mask.inside[(Math.round(first.mask.cy) - first.mask.y0) * first.mask.w
           + Math.round(first.mask.cx) - first.mask.x0],
       } : null,
-      paint: null, room: null, size: null, glyphPx: null, textRect: null,
+      paint: null, room: null, size: null, glyphPx: null, textRect: null, wrap: null,
     } : undefined;
     if (entry) report!.push(entry);
     const anchor: Region['box'] = [Math.min(...g.map((s) => s.box[0])), Math.min(...g.map((s) => s.box[1])),
@@ -447,12 +461,12 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
       }
       areas = [caption];
     }
-    const measureArea = async (area: Region['box']) => {
+    const measureArea = async (area: Region['box'], wrapAtFloor?: 'word' | 'word-char' | 'char') => {
       const aw = area[2] - area[0], ah = area[3] - area[1];
       const inner = Math.max(2, Math.round(Math.min(aw, ah) * 0.06));
-      const w = aw - 2 * inner, h = ah - 2 * inner;
-      if (w < 8 || h < 8) return undefined;
-      const t = await fitText(text, first.bg.dark, font, w, h, letter, cjk, floor);
+      const w = Math.max(1, aw - 2 * inner), h = Math.max(1, ah - 2 * inner);
+      if (!wrapAtFloor && (w < 8 || h < 8)) return undefined;
+      const t = await fitText(text, first.bg.dark, font, w, h, letter, cjk, floor, wrapAtFloor);
       return { area, t, w, h };
     };
     let chosen: Awaited<ReturnType<typeof measureArea>>;
@@ -467,34 +481,44 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
     }
     const boxed = !chosen?.t.fits;
     if (boxed) {
-      // Grow the caption's padded source box equally in every direction, clipping each edge to the page.
-      // Find the largest integer growth that stays under the panel limit before measuring any larger box.
+      const obstacles = [...neighbours[groupIndex], ...drawn];
       const cap = Math.floor(W * H * 0.25);
       const areaOf = (b: Region['box']) => (b[2] - b[0]) * (b[3] - b[1]);
-      // If only the padding exceeds the cap, retain the source union and regrow the padding within the limit.
-      let base = areaOf(caption) > cap && areaOf(anchor) <= cap ? anchor : caption;
-      if (areaOf(base) > cap) {
-        // The cap also applies when the initial padding (or the source itself) already exceeds it.
-        const scale = Math.sqrt(cap / areaOf(base));
-        const w = Math.max(1, Math.floor((base[2] - base[0]) * scale));
-        const h = Math.max(1, Math.floor((base[3] - base[1]) * scale));
-        const x = base[0] + Math.floor((base[2] - base[0] - w) / 2);
-        const y = base[1] + Math.floor((base[3] - base[1] - h) / 2);
-        base = [x, y, x + w, y + h];
+      const room: Region['box'] = [...caption];
+      // Discard only padding that meets a neighbour, retaining the source union even if it overlaps already.
+      const padding: Region['box'][] = [[caption[0], caption[1], anchor[0], caption[3]],
+        [caption[0], caption[1], caption[2], anchor[1]], [anchor[2], caption[1], caption[2], caption[3]],
+        [caption[0], anchor[3], caption[2], caption[3]]];
+      for (let side = 0; side < 4; side++) {
+        if (obstacles.some((n) => intersects(padding[side], n))) room[side] = anchor[side];
       }
-      const grown = (p: number): Region['box'] => [Math.max(0, base[0] - p), Math.max(0, base[1] - p),
-        Math.min(W, base[2] + p), Math.min(H, base[3] + p)];
+      if (areaOf(room) > cap) {
+        // The source must be covered, including a source union already larger than the growth cap.
+        for (let side = 0; side < 4; side++) room[side] = anchor[side];
+      }
+      const blocked = [false, false, false, false];
       chosen = undefined;
-      let lo = 0, hi = Math.max(W, H);
-      while (lo < hi) {
-        const mid = Math.ceil((lo + hi) / 2);
-        if (areaOf(grown(mid)) <= cap) lo = mid; else hi = mid - 1;
-      }
-      for (let p = 0; ; p = Math.min(lo, Math.max(1, p * 2))) {
-        const candidate = await measureArea(grown(p));
+      // Keep the original 0, 1, 2, 4, ... growth rounds, refining each side before stopping it.
+      for (let growth = 0; ; growth = Math.max(1, growth * 2)) {
+        const candidate = await measureArea([...room], cjk ? 'char' : 'word');
         if (candidate) chosen = candidate;
-        if (candidate?.t.fits || p === lo) break;
+        if (candidate?.t.fits || blocked.every(Boolean)) break;
+        const step = Math.max(1, growth);
+        for (let side = 0; side < 4; side++) {
+          if (blocked[side]) continue;
+          for (let sideStep = step; ; sideStep = Math.max(1, Math.floor(sideStep / 2))) {
+            const next: Region['box'] = [...room];
+            next[side] += side < 2 ? -sideStep : sideStep;
+            if (next[0] < 0 || next[1] < 0 || next[2] > W || next[3] > H || areaOf(next) > cap
+              || obstacles.some((n) => intersects(next, n))) {
+              if (sideStep > 1) continue;
+              blocked[side] = true;
+            } else room[side] = next[side];
+            break;
+          }
+        }
       }
+      if (!chosen?.t.fits) chosen = await measureArea([...room], cjk ? 'char' : 'word-char');
     }
     if (!chosen) continue;
     const { area, t } = chosen;
@@ -508,10 +532,12 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
       }
       comps.push({ input: ov, raw: { width: mask.w, height: mask.h, channels: 4 }, left: mask.x0, top: mask.y0 });
       if (entry) entry.paint = mask.bounds;
+      drawn.push(mask.bounds);
     } else {
       const aw = area[2] - area[0], ah = area[3] - area[1], rad = Math.round(Math.min(aw, ah) * 0.18);
       comps.push({ input: Buffer.from(`<svg width="${aw}" height="${ah}"><rect width="${aw}" height="${ah}" rx="${rad}" ry="${rad}" fill="rgb(${bg.rgb.join(',')})"/></svg>`), left: area[0], top: area[1] });
       if (entry) entry.paint = area;
+      drawn.push(area);
     }
     const left = area[0] + Math.round((area[2] - area[0] - t.info.width) / 2);
     const top = area[1] + Math.round((area[3] - area[1] - t.info.height) / 2);
@@ -521,8 +547,10 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
       entry.size = t.size;
       entry.glyphPx = t.size;
       entry.textRect = [left, top, left + t.info.width, top + t.info.height];
+      entry.wrap = t.wrap;
     }
-    // Overflow at the cap may cross the page edge. Crop the bitmap to the page without rescaling any glyphs.
+    drawn.push([left, top, left + t.info.width, top + t.info.height]);
+    // Overflow at the stopping point may cross the page edge. Crop the bitmap to the page without rescaling any glyphs.
     const x0 = Math.max(0, left), y0 = Math.max(0, top);
     const x1 = Math.min(W, left + t.info.width), y1 = Math.min(H, top + t.info.height);
     if (x1 > x0 && y1 > y0) {
