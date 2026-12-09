@@ -38,6 +38,8 @@ export type GroupOutcome = 'fit' | 'scaled' | 'boxed' | 'no-room' | 'sfx-skip';
 /** What happened to one group, in drawing order. Unused drawing measurements are null. */
 export interface GroupReport {
   n: number;
+  /** The group's source boxes (OCR lines), in page pixels. */
+  boxes: Region['box'][];
   source: string;
   text: string;
   letter: number;
@@ -432,7 +434,7 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
     const text = g.map((s) => s.text).join(cjk ? '' : ' ');
     const letter = middle(g.map((s) => s.r.letter));
     const entry: GroupReport | undefined = report ? {
-      n: g.length, source: g.map((s) => s.r.source).join('|'), text, letter, dark: first.bg.dark,
+      n: g.length, boxes: g.map((s) => s.box), source: g.map((s) => s.r.source).join('|'), text, letter, dark: first.bg.dark,
       outcome: 'no-room',
       mask: first.mask ? {
         bounds: first.mask.bounds,

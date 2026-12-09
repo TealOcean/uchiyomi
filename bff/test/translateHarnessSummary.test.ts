@@ -9,7 +9,7 @@ import type { GroupReport } from '../src/lib/translate/render';
 import { summarize, summaryTable, type PageRecord } from '../scripts/translateHarnessSummary';
 
 const group = (outcome: GroupReport['outcome'], glyphPx: number | null, outside = false): GroupReport => ({
-  n: 1, source: 'こんにちは', text: 'Hello there.', letter: 20, dark: false, outcome,
+  n: 1, boxes: [], source: 'こんにちは', text: 'Hello there.', letter: 20, dark: false, outcome,
   mask: outside ? { bounds: [0, 0, 100, 100], centroidInside: false } : null,
   paint: outcome === 'sfx-skip' || outcome === 'no-room' ? null : [0, 0, 100, 100],
   room: glyphPx === null ? null : [80, 80], size: glyphPx, glyphPx,
