@@ -347,6 +347,11 @@ mean CER, errors; ms per crop batched and single; load time; peak memory.
   least as well as PaddleOCR and with mean CER ≤ 0.1, (c) LaMa leaves no ghost strokes on at least 11 of the 12, and
   (d) the warm chain stays under the owner's per-page budget while oMLX translates. Name the reader. If any fails, say
   which, and what would fix it.
+  **Owner's ruling (2026-12-09), reader choice:** the readers stay Hayai v2.7 and manga-ocr-ar; no further reader is
+  added. The results doc compares the two side by side (per set, exact share, mean CER, ms per crop batched and single,
+  load time, peak memory; F is the clean comparison because JMangaBench and manga-ocr-ar share an author) and names
+  one, with the other as the runner-up and why. It also records manga-ocr-nar-small (54M) as the fallback if reading
+  speed ever becomes the bottleneck, with its published JMangaBench_Hard score (89.95, CER 11.15%) against the two.
 - [ ] **Step 6: Commit** `docs(vision-bench): results and verdict`, open a PR to `homebase-nightly`, and send The-Boss
   "ready: PR <n>".
 
