@@ -183,13 +183,56 @@ test('a page keeps its format, and a region with nothing to say changes nothing'
 });
 
 /** A white page drawn from SVG shapes, and ink counted in rectangles of it. */
-const svgPage = async (shapes: string) => sharp(Buffer.from(`<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg"><rect width="${W}" height="${H}" fill="white"/>${shapes}</svg>`)).png().toBuffer();
+const svgPage = async (shapes: string, width = W, height = H) => sharp(Buffer.from(`<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg"><rect width="${width}" height="${height}" fill="white"/>${shapes}</svg>`)).png().toBuffer();
+
+test('letters with a dark outline are not bubbles', async () => {
+  const before = await svgPage('<rect width="400" height="300" fill="#888"/>' +
+    [160, 190, 220].map((x) => `<rect x="${x}" y="115" width="24" height="24" fill="white" stroke="black" stroke-width="4"/>`).join(''));
+  const report: GroupReport[] = [];
+  await renderPage(before, [region({ box: [154, 109, 250, 145], letter: 24 })], 'en', FIXTURE_FONTS, report);
+  assert.equal(report.length, 1);
+  assert.equal(report[0].mask, null, 'outlined letter interiors must use the caption path');
+});
+
+test('a seed outside the text does not start the fill', async () => {
+  const before = await svgPage([
+    '<rect width="400" height="300" fill="#888"/>',
+    '<rect x="95" y="95" width="70" height="110" fill="white" stroke="black" stroke-width="4"/>',
+    '<rect x="120" y="110" width="20" height="80" fill="black"/>',
+    '<ellipse cx="235" cy="150" rx="60" ry="85" fill="white" stroke="black" stroke-width="4"/>',
+    '<circle cx="220" cy="130" r="5" fill="black"/><circle cx="250" cy="130" r="5" fill="black"/>',
+    '<path d="M215 170 Q235 190 255 170" fill="none" stroke="black" stroke-width="4"/>',
+  ].join(''));
+  // The group box stretches to three times the line's width and reaches into the face.
+  const r = { ...region({ box: [100, 100, 280, 200], letter: 20, source: '敵か', text: 'An enemy?' }),
+    lines: [[100, 100, 160, 200]] as Region['box'][] };
+  const report: GroupReport[] = [];
+  const out = await renderPage(before, [r], 'en', FIXTURE_FONTS, report);
+  const face = { left: 180, top: 80, width: 110, height: 140 };
+  const pixels = (bytes: Buffer) => sharp(bytes).extract(face).removeAlpha().raw().toBuffer();
+  assert.deepEqual(await pixels(out.buffer), await pixels(before), 'the face and its features are untouched');
+  assert.equal(report.length, 1);
+});
+
+test('a white panel with no outline is not a bubble', async () => {
+  // A 300 × 160 white panel occupies 40% of this 400 × 300 page, without an outline or stray art.
+  const before = await svgPage([
+    '<rect width="400" height="300" fill="#888"/>',
+    '<rect x="40" y="30" width="300" height="160" fill="white"/>',
+    '<rect x="140" y="80" width="120" height="15" fill="black"/>',
+    '<rect x="150" y="120" width="100" height="15" fill="black"/>',
+  ].join(''));
+  const report: GroupReport[] = [];
+  await renderPage(before, [region({ box: [130, 70, 270, 150] })], 'en', FIXTURE_FONTS, report);
+  assert.equal(report.length, 1);
+  assert.equal(report[0].mask, null, 'a panel must use the caption path');
+});
 
 test('a narrow column of vertical text is found in its wide bubble', async () => {
   // One column, 20 px wide, in a bubble 320 px wide: a search window the size of the column runs out of the bubble on
   // both sides. Reintroduce the fixed window (the box grown by its own size): the bubble reads as open, the line is
   // short (a sound effect, by that rule), and the Japanese is left as it was.
-  const before = await svgPage('<ellipse cx="200" cy="150" rx="160" ry="70" fill="white" stroke="black" stroke-width="4"/><rect x="270" y="105" width="20" height="90" fill="black"/>');
+  const before = await svgPage('<ellipse cx="200" cy="150" rx="160" ry="70" fill="white" stroke="black" stroke-width="4"/><rect x="270" y="105" width="20" height="90" fill="black"/>', 800, 600);
   const column: Region['box'] = [266, 101, 294, 199];
   const out = await renderPage(before, [{ box: column, text: 'An enemy?', source: '敵か', letter: 20 }], 'en', FIXTURE_FONTS);
   assert.ok(await ink(before, [270, 105, 290, 195]) > 1500);

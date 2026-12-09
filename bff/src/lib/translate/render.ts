@@ -23,6 +23,8 @@ export const RENDER_VERSION = 2;
 
 export interface Region {
   box: [number, number, number, number];
+  /** OCR line boxes; older stored translations seed from the region box. */
+  lines?: Region['box'][];
   /** The translation. */
   text: string;
   /** What OCR read there, and the height of its lettering (its lines' thickness, px). */
@@ -131,40 +133,44 @@ interface Mask {
  * bubble with two lobes is wider still (10-19, a page of ja raws: a window the size of the column read three of seven
  * bubbles as open, and left them untranslated). Capped at 60% of the page.
  */
-function bubbleMask(px: Px, box: Region['box'], bg: [number, number, number], texts: Region['box'][], letter: number): Mask | null {
+function bubbleMask(px: Px, box: Region['box'], bg: [number, number, number], texts: Region['box'][], letter: number, lines?: Region['box'][]): Mask | null {
   const bw = box[2] - box[0], bh = box[3] - box[1];
   const cap = Math.max(px.W, px.H) * 0.6;
   for (let g = Math.max(bw, bh) * 1.5; ; g *= 2) {
     const gg = Math.round(Math.min(g, cap));
-    const m = maskIn(px, box, bg, Math.max(bw, gg), Math.max(bh, gg), texts, letter);
+    const m = maskIn(px, box, bg, Math.max(bw, gg), Math.max(bh, gg), texts, letter, lines);
     if (m !== 'leak') return m;
     // Compare rounded values: a fractional cap rounded down is otherwise unreachable.
     if (gg >= Math.round(cap)) return null;
   }
 }
 
-function maskIn(px: Px, box: Region['box'], bg: [number, number, number], gx: number, gy: number, texts: Region['box'][], letter: number): Mask | 'leak' | null {
+function maskIn(px: Px, box: Region['box'], bg: [number, number, number], gx: number, gy: number, texts: Region['box'][], letter: number, lines?: Region['box'][]): Mask | 'leak' | null {
   const wx0 = Math.max(0, box[0] - gx), wy0 = Math.max(0, box[1] - gy), wx1 = Math.min(px.W, box[2] + gx), wy1 = Math.min(px.H, box[3] + gy);
   const w = wx1 - wx0, h = wy1 - wy0;
   const like = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) like[y * w + x] = dist(px.data, ((wy0 + y) * px.W + (wx0 + x)) * 3, bg) < LIKE ? 1 : 0;
   }
-  // 1. The region box carries the detector's unclip padding, which can cross a tight outline; the inset removes about
-  // that padding. Seed every matching core pixel so a Japanese glyph's closed white counter is not the whole bubble.
+  // 1. Seed the OCR lines, so a stretched group box cannot start a fill in nearby art. Older translations use their
+  // region box. Inset the detector's unclip padding, which can cross a tight outline; seed every matching core pixel
+  // so a Japanese glyph's closed white counter is not the whole bubble.
   const fill = new Uint8Array(w * h);
   const stack: number[] = [];
-  const seed = (sx: number, sy: number) => {
-    for (let y = box[1] + sy - wy0; y < box[3] - sy - wy0; y++) {
-      for (let x = box[0] + sx - wx0; x < box[2] - sx - wx0; x++) {
+  const seed = (b: Region['box'], sx: number, sy: number) => {
+    for (let y = Math.max(0, b[1] + sy - wy0); y < Math.min(h, b[3] - sy - wy0); y++) {
+      for (let x = Math.max(0, b[0] + sx - wx0); x < Math.min(w, b[2] - sx - wx0); x++) {
         const k = y * w + x;
         if (like[k]) { fill[k] = 1; stack.push(k); }
       }
     }
   };
   const inset = Math.max(0, Math.round(0.3 * letter));
-  seed(Math.min(inset, Math.floor((box[2] - box[0] - 4) / 2)), Math.min(inset, Math.floor((box[3] - box[1] - 4) / 2)));
-  if (!stack.length) seed(0, 0);
+  for (const b of lines ?? [box]) {
+    const count = stack.length;
+    seed(b, Math.min(inset, Math.floor((b[2] - b[0] - 4) / 2)), Math.min(inset, Math.floor((b[3] - b[1] - 4) / 2)));
+    if (stack.length === count) seed(b, 0, 0);
+  }
   let edge = 0;
   while (stack.length) {
     const k = stack.pop()!, x = k % w, y = (k / w) | 0;
@@ -201,6 +207,10 @@ function maskIn(px: Px, box: Region['box'], bg: [number, number, number], gx: nu
     }
   }
   if (mx1 < 0) return null;
+  // Letter interiors cannot hold the source. Compare dimensions, since OCR padding can cross a tight outline.
+  if (n < 4 * letter * letter || mx1 - mx0 + 1 < box[2] - box[0] || my1 - my0 + 1 < box[3] - box[1]) return null;
+  // A mask covering over a quarter of the page is a panel, so use the caption path.
+  if (n > 0.25 * px.W * px.H) return null;
   // 4. A speech bubble holds its text and nothing else, and is not many times the size of it. A panel's light background
   // closed off by the art (a white wall, a sky) passes the fill, and painting it as a bubble wiped the art from a whole
   // panel (10-19). Anything enclosed that is not near a text, or an area over 20 times the texts inside it, is the art.
@@ -337,7 +347,7 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
     const box = [Math.max(0, r.box[0]), Math.max(0, r.box[1]), Math.min(W, r.box[2]), Math.min(H, r.box[3])] as Region['box'];
     if (box[2] - box[0] < 6 || box[3] - box[1] < 6) continue;
     const bg = backgroundOf(px, box);
-    spots.push({ r, text, box, bg, mask: bubbleMask(px, box, bg.rgb, regions.map((x) => x.box), r.letter) });
+    spots.push({ r, text, box, bg, mask: bubbleMask(px, box, bg.rgb, regions.map((x) => x.box), r.letter, r.lines) });
   }
   // Texts in one bubble are drawn as one, in reading order.
   const groups: Spot[][] = [];
