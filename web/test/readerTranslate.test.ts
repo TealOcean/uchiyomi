@@ -83,3 +83,14 @@ test('the reader offers the clear to admins and re-asks only while translating',
   assert.match(page, /trAsked\.current\.delete\(id\);\n\s+setTrStatus\(\(cur\) => \{ const next = \{ \.\.\.cur \}; delete next\[id\]; return next; \}\);\n\s+if \(trOn\) askTranslation\(id, Math\.max\(1, pageInChapter\)\);/);
   assert.match(read('components/ReaderSettings.tsx'), /\{onClearTranslations && \(/);
 });
+
+test('a status answer sent before a clear never puts the cleared stamps back', () => {
+  // Review (2026-12-09): a poll or ask in flight when the clear lands answered with the old stamps and, when it also
+  // said nothing was pending, kept the old translated page on screen until a reload.
+  const page = read('app/reader/page.tsx');
+  assert.match(page, /const trGen = useRef<Record<string, number>>\(\{\}\);/);
+  assert.match(page, /trGen\.current\[id\] = \(trGen\.current\[id\] \?\? 0\) \+ 1;/);
+  // Every status answer is kept only if no clear happened since its request went out.
+  assert.equal((page.match(/const gen = trGen\.current\[id\];/g) ?? []).length, 2);
+  assert.equal((page.match(/if \(trGen\.current\[id\] === gen\) setTrStatus\(\(cur\) => \(\{ \.\.\.cur, \[id\]: st \}\)\);/g) ?? []).length, 2);
+});

@@ -2060,11 +2060,14 @@ function ReaderInner() {
   // page at a time, the latest ask first. While it still has pages of a chapter to do, the reader asks again every 5 s
   // (only while the tab is in view) for the pages done since, and a done page's address changes to the translated one.
   const trAsked = useRef<Set<string>>(new Set());
+  // Bumped by a clear: a status answer whose request went out before it is dropped, not merged back.
+  const trGen = useRef<Record<string, number>>({});
   const askTranslation = (id: string, from: number) => {
     if (trAsked.current.has(id)) return;
     trAsked.current.add(id);
+    const gen = trGen.current[id];
     api<TranslateStatus>(`/api/books/${encodeURIComponent(id)}/translations`, { method: 'POST', json: { lang: trLang, from } })
-      .then((st) => setTrStatus((cur) => ({ ...cur, [id]: st })))
+      .then((st) => { if (trGen.current[id] === gen) setTrStatus((cur) => ({ ...cur, [id]: st })); })
       .catch(() => { trAsked.current.delete(id); });
   };
   useEffect(() => {
@@ -2084,8 +2087,9 @@ function ReaderInner() {
     const t = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       for (const id of trPendingIds.split(' ')) {
+        const gen = trGen.current[id];
         api<TranslateStatus>(`/api/books/${encodeURIComponent(id)}/translations?lang=${encodeURIComponent(trLang)}`)
-          .then((st) => setTrStatus((cur) => ({ ...cur, [id]: st })))
+          .then((st) => { if (trGen.current[id] === gen) setTrStatus((cur) => ({ ...cur, [id]: st })); })
           .catch(() => {});
       }
     }, 5000);
@@ -2101,6 +2105,7 @@ function ReaderInner() {
       () => window.confirm(tr('Clear this chapter\u2019s translations? They are made again as the pages are read.')))
       .then((cleared) => {
         if (cleared === null) return;
+        trGen.current[id] = (trGen.current[id] ?? 0) + 1;
         trAsked.current.delete(id);
         setTrStatus((cur) => { const next = { ...cur }; delete next[id]; return next; });
         if (trOn) askTranslation(id, Math.max(1, pageInChapter));
