@@ -271,26 +271,27 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     } else boxes.push({ r, text, bg: bg.rgb, dark: bg.dark, opts, font: faces, entry, free: pasted });
   }
   // Fallback boxes are last; they grow around the source and avoid every earlier claim.
-  // Boxes are drawn under all lettering, so a box can never hide another region's text.
-  const lettering = commands.splice(0);
+  // Box fills are painted first and every region's text after them, so no fill covers any letters (owner,
+  // 2026-12-10: lost text); a box's own text comes last.
+  const lettering = commands.splice(0), boxText: typeof commands = [];
   for (const { r, text, bg, dark, opts, font, entry, free } of boxes) {
     await yieldRegion();
     const obstacles = [...regions.filter((other) => other !== r).map((other) => normalizeBox(other.box, W, H)), ...drawn];
     const box = captionBox(text, normalizeBox(r.box, W, H), obstacles, W, H, opts, free);
     const [x0, y0, x1, y1] = box.area, radius = Math.round(Math.min(x1 - x0, y1 - y0) * 0.18);
-    commands.push({ bounds: [Math.min(x0, box.laid.rect[0]), Math.min(y0, box.laid.rect[1]),
-      Math.max(x1, box.laid.rect[2]), Math.max(y1, box.laid.rect[3])], draw: (ctx) => {
+    commands.push({ bounds: [x0, y0, x1, y1], draw: (ctx) => {
       ctx.fillStyle = `rgb(${bg.join(',')})`;
       ctx.beginPath(); ctx.roundRect(x0, y0, x1 - x0, y1 - y0, radius); ctx.fill();
-      drawLettering(ctx, box.laid, { fill: dark ? [255, 255, 255] : [0, 0, 0], outline: null, outlineWidth: 0 }, font, 0, measurements);
     } });
+    boxText.push({ bounds: box.laid.rect, draw: (ctx) =>
+      drawLettering(ctx, box.laid, { fill: dark ? [255, 255, 255] : [0, 0, 0], outline: null, outlineWidth: 0 }, font, 0, measurements) });
     drawn.push(box.area, box.laid.rect);
     Object.assign(entry, { dark, paint: box.area, room: [box.inner[2] - box.inner[0], box.inner[3] - box.inner[1]],
       size: box.laid.size, glyphPx: box.laid.size, textRect: box.laid.rect, wrap: cjk ? 'char' : 'word',
       breaks: cjk ? undefined : midWordBreaks(text, box.laid.lines) });
     report?.push(entry);
   }
-  commands.push(...lettering);
+  commands.push(...lettering, ...boxText);
   // Tiles handle long strips and wide scans under the same pool budget. No await while borrowed.
   const tileW = Math.min(W, 4096), tileH = Math.min(16384, Math.floor(PIXEL_BUDGET / (4 * tileW)));
   for (let y = 0; y < H; y += tileH) for (let x = 0; x < W; x += tileW) {

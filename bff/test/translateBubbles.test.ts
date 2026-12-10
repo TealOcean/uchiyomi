@@ -4,7 +4,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import * as renderer from '../src/lib/translate/render';
 import { midWordBreaks, renderVisionPage, TIGHT_MARGIN } from '../src/lib/translate/renderVision';
-import { layout } from '../src/lib/translate/letter';
+import { canvasFor, layout } from '../src/lib/translate/letter';
 import { letteringFamilies, resetLetteringFontsForTest } from '../src/lib/translate/fonts';
 import type { Patch, Rle } from '../src/lib/translate/vision';
 
@@ -410,4 +410,25 @@ test("a fallback box never paints over another bubble's drawn text", async () =>
   const both = await draw([bubble(), ocr]);
   const kept = dark.filter(([x, y]) => both.pixels[(y * W + x) * 3] < 100).length;
   assert.ok(kept >= 0.95 * dark.length, `${kept} of ${dark.length} text pixels survive`);
+});
+// The-Boss, 2026-12-10: with boxes drawn first, a neighbour's lettering could cover a box's own text. Box fills go
+// first, then every region's text, so no fill covers any letters.
+test('every box fill is painted before any text, so no region covers another region’s letters', async () => {
+  const proto = Object.getPrototypeOf(canvasFor(8, 8).getContext('2d'));
+  const fill = proto.fill, fillText = proto.fillText, calls: string[] = [];
+  // Only the page's own canvas (W wide) counts; glyph measuring draws on a small canvas of its own.
+  const page = (ctx: { canvas: { width: number } }) => ctx.canvas.width === W;
+  proto.fill = function (...args: unknown[]) { if (page(this)) calls.push('fill'); return fill.apply(this, args); };
+  proto.fillText = function (text: string, ...args: unknown[]) { if (page(this)) calls.push(`text:${text}`); return fillText.call(this, text, ...args); };
+  try {
+    const solo = await draw([bubble()]);
+    const rect = solo.report[0].textRect!;
+    calls.length = 0;
+    const ocr: renderer.Region = { box: [rect[0] - 10, rect[1] - 10, rect[2] + 10, rect[3] + 10], text: 'NOTES', source: 'notes', letter: 20 };
+    await draw([bubble(), ocr]);
+  } finally { proto.fill = fill; proto.fillText = fillText; }
+  const firstText = calls.findIndex((c) => c.startsWith('text:'));
+  assert.ok(firstText > 0 && calls.lastIndexOf('fill') < firstText, `fills after text: ${calls.join(' ')}`);
+  const lastNeighbour = calls.map((c, i) => (c.startsWith('text:') && !c.includes('NOTES') ? i : -1)).reduce((a, b) => Math.max(a, b));
+  assert.ok(calls.findIndex((c) => c.includes('NOTES')) > lastNeighbour, 'the box text is drawn after the neighbour’s lettering');
 });
