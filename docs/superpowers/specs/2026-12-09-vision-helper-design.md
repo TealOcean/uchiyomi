@@ -27,6 +27,9 @@ calls for every page it translates.
 ## Non-goals
 
 - Sound effects stay as drawn (owner, 2026-12-08); the helper reports them so the renderer can leave them alone.
+  Inside a bubble, the bubble's text wins (owner, 2026-12-09): the layout model can report a bubble's lettering a
+  second time as onomatopoeia, and an onomatopoeia block with at least half its box inside a text block of a bubble is
+  dropped as that duplicate, so the lettering is erased under its English. One that only clips a bubble's text stays.
 - Cover and back-cover pages are out of scope (owner, 2026-12-09): nothing is tuned for them.
 - Outlined caption lettering on art (workstream E) is a separate design. D includes only the renderer changes that
   let it go live on its own (owner, 2026-12-09): see "uchiyomi side".

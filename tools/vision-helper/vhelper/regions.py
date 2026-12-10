@@ -13,6 +13,8 @@ from vbench.inpaint import _dilate, _panel
 
 # Lettering tones closer than this (luminance, 0-255) to the background count as background.
 TONE_GAP = 48
+# An onomatopoeia block with this share of its box inside a bubble's text block is a duplicate of that text.
+SFX_DUPLICATE = .5
 
 
 class Region(TypedDict):
@@ -81,6 +83,11 @@ def _groups(boxes, reach):
     for i in range(len(boxes)):
         groups.setdefault(find(i), []).append(i)
     return list(groups.values())
+
+
+def _overlap(a, b):
+    """Area shared by two boxes."""
+    return max(0.0, min(a[2], b[2]) - max(a[0], b[0])) * max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
 
 
 def _rect(box, W, H):
@@ -253,6 +260,14 @@ def assemble(layout: list[dict], page: np.ndarray, rtl: bool = True) -> list[Reg
             min(holders, key=lambda b: _area(b['box']))['blocks'].append(block)
         else:
             loose.append(block)
+
+    # The layout model sometimes reports a bubble's lettering twice, as text and as onomatopoeia. Sound effects stay as
+    # drawn, so the duplicate would keep the bubble's own lettering from being erased under its English (owner,
+    # 2026-12-09: bubble text wins). An onomatopoeia block with at least half its box inside a text block of a bubble
+    # is that duplicate and is dropped; one that only clips a bubble's text stays a sound effect.
+    bubble_text = [block['box'] for bubble in bubbles for block in bubble['blocks']]
+    sfx = [block for block in sfx if not any(_overlap(block['box'], box) >= SFX_DUPLICATE * _area(block['box'])
+                                             for box in bubble_text)]
 
     sfx_mask = np.zeros((H, W), bool)
     for block in sfx:

@@ -271,3 +271,41 @@ def test_tall_top_left_region_before_short_bottom_right():
     short = rect_mask(300, 300, 380, 330)
     regions = assemble([row("text", short), row("text", tall)], page())
     assert [r["box"] for r in regions] == [[20.0, 10.0, 60.0, 250.0], [300.0, 300.0, 380.0, 330.0]]
+
+
+def test_bubble_text_also_reported_as_sfx_is_erased():
+    # Live, 2026-12-09: the layout model reported a bubble's column as text and as onomatopoeia, the sound effect's
+    # mask was taken out of the bubble's ink, and the Japanese stayed under the English.
+    bubble = ellipse(200, 200, 100, 150)
+    column = rect_mask(185, 110, 215, 290)
+    duplicate = rect_mask(184, 112, 214, 288)
+    regions = assemble([row("bubble", bubble), row("text", column), row("onomatopoeia", duplicate)], page())
+    assert [r["cls"] for r in regions] == ["bubble"]
+    ink = rle.decode(regions[0]["ink"])
+    assert ink[column].all()
+
+
+def test_sfx_mostly_inside_bubble_text_is_a_duplicate():
+    bubble = ellipse(200, 200, 100, 150)
+    column = rect_mask(185, 110, 215, 290)
+    partial = rect_mask(185, 200, 215, 330)        # 90 of its 130 rows lie in the column: 69%
+    regions = assemble([row("bubble", bubble), row("text", column), row("onomatopoeia", partial)], page())
+    assert [r["cls"] for r in regions] == ["bubble"]
+    assert rle.decode(regions[0]["ink"])[column].all()
+
+
+def test_sfx_clipping_a_bubble_text_stays_drawn():
+    bubble = ellipse(200, 200, 100, 150)
+    column = rect_mask(185, 110, 215, 290)
+    real = rect_mask(200, 270, 300, 330)            # shares 15 x 20 of its 100 x 60 box with the column: 5%
+    regions = assemble([row("bubble", bubble), row("text", column), row("onomatopoeia", real)], page())
+    assert sorted(r["cls"] for r in regions) == ["bubble", "sfx"]
+    bubble_region = next(r for r in regions if r["cls"] == "bubble")
+    assert not (rle.decode(bubble_region["ink"]) & real).any()
+
+
+def test_sfx_outside_bubbles_is_not_a_duplicate_of_a_caption():
+    caption = rect_mask(100, 100, 200, 140)
+    sfx = rect_mask(110, 105, 190, 135)             # wholly inside the caption's box
+    regions = assemble([row("text", caption), row("onomatopoeia", sfx)], page())
+    assert sorted(r["cls"] for r in regions) == ["caption", "sfx"]

@@ -370,13 +370,17 @@ def control(fe, op):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.settimeout(10)
         client.connect(str(fe.control_path))
-        client.sendall(json.dumps({"op": op}).encode() + b"\n")
         data = b""
-        while not data.endswith(b"\n"):
-            chunk = client.recv(4096)
-            if not chunk:
-                break
-            data += chunk
+        try:
+            client.sendall(json.dumps({"op": op}).encode() + b"\n")
+            while not data.endswith(b"\n"):
+                chunk = client.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+        except (BrokenPipeError, ConnectionResetError):
+            # A refused peer is closed at once; the close can land before the request is written. Unanswered either way.
+            pass
         return json.loads(data) if data else None
 
 
