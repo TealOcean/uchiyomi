@@ -92,3 +92,41 @@ test('100 six-bubble pages retain at most 50 MiB beyond render 20', async (t) =>
   t.diagnostic(`RSS at 20: ${twentieth}; at 100: ${last}; growth: ${last - twentieth}`);
   assert.ok(last <= twentieth + 50 * 1024 * 1024, `RSS grew by ${last - twentieth} bytes`);
 });
+
+// The-Boss, 2026-12-10: the outline-overlap try must not scan the whole page once per other region. A 1080×16000
+// strip with 30 narrow bubbles, every one too small for its text, so each reaches the overlap try and then boxes.
+test('a tall strip whose bubbles all reach the overlap try still yields within 200 ms', async (t) => {
+  const SW = 1080, SH = 16000, n = 30;
+  // Run-length encode an ellipse row by row (column-major counts would cost a full-page loop per region).
+  const ellipse = (cx: number, cy: number, rx: number, ry: number) => {
+    const counts: number[] = []; let run = 0, cur = false;
+    const push = (on: boolean, len: number) => { if (!len) return; if (on !== cur) { counts.push(run); run = 0; cur = on; } run += len; };
+    for (let y = 0; y < SH; y++) {
+      const dy = (y + 0.5 - cy) / ry;
+      if (Math.abs(dy) >= 1) { push(false, SW); continue; }
+      const half = rx * Math.sqrt(1 - dy * dy), a = Math.max(0, Math.ceil(cx - half - 0.5)), b = Math.min(SW, Math.floor(cx + half - 0.5) + 1);
+      push(false, a); push(true, b - a); push(false, SW - b);
+    }
+    counts.push(run); return { size: [SH, SW] as [number, number], counts };
+  };
+  const regions: Region[] = Array.from({ length: n }, (_, i) => {
+    const cx = 200 + (i % 3) * 340, cy = 300 + Math.floor(i / 3) * 1500;
+    return { box: [cx - 10, cy - 80, cx + 10, cy + 80], text: WORDS, source: 'synthetic', letter: 40,
+      vision: { id: `${i}`, cls: 'bubble', blocks: [[cx - 10, cy - 80, cx + 10, cy + 80]], shape: ellipse(cx, cy, 25, 110),
+        ink: { size: [SH, SW], counts: [SW * SH] }, tilt: 0, fill: null, outline: null } };
+  });
+  const bytes = await sharp({ create: { width: SW, height: SH, channels: 3, background: 'white' } }).jpeg().toBuffer();
+  await timing(async () => {
+    let previous = performance.now(), lag = 0;
+    const sample = () => { const now = performance.now(); lag = Math.max(lag, now - previous); previous = now; };
+    const timer = setInterval(sample, 1);
+    try {
+      const report: GroupReport[] = [], begin = performance.now();
+      await renderVisionPage(bytes, regions, [], 'en', FONT_DIR, report);
+      await immediate(); sample();
+      t.diagnostic(`tall strip: ${(performance.now() - begin).toFixed(0)} ms; maximum timer gap: ${lag.toFixed(1)} ms`);
+      assert.equal(report.filter((r) => r.outcome === 'boxed').length, n, 'every bubble reached the overlap try and boxed');
+      assert.ok(lag <= 200, `synchronous stretch ${lag} ms`);
+    } finally { clearInterval(timer); }
+  });
+});

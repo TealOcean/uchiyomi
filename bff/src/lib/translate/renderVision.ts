@@ -30,19 +30,30 @@ export const TIGHT_MARGIN = 2;
  */
 export const outlineOverlap = (floor: number) => Math.max(2, Math.round(0.3 * floor));
 
-/** `shape` grown by `d` px (a square), never into a pixel `blocked` says belongs to another region's shape. */
-function dilate(shape: Uint8Array, W: number, H: number, d: number, blocked: Uint8Array): Uint8Array {
-  let x0 = W, y0 = H, x1 = -1, y1 = -1;
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (shape[y * W + x]) {
-    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+/** The union of every region's shape, filled run by run from the RLE (row-major, odd runs set), never pixel by pixel. */
+function shapesOf(regions: Region[], W: number, H: number): Uint8Array {
+  const out = new Uint8Array(W * H);
+  for (const r of regions) {
+    const m = r.vision?.shape;
+    // The same validity rule as decodeRle: a shape it would refuse is not drawn, so it is no obstacle either.
+    if (!m || m.size[0] !== H || m.size[1] !== W || !m.counts.every((n) => Number.isInteger(n) && n >= 0)
+      || m.counts.reduce((a, n) => a + n, 0) !== out.length) continue;
+    for (let i = 0, k = 0; i < m.counts.length; k += m.counts[i], i++) if (i % 2) out.fill(1, k, k + m.counts[i]);
   }
+  return out;
+}
+
+/** `shape` grown by `d` px (a square), never into a pixel `blocked` says belongs to another region's shape. */
+function dilate(shape: Uint8Array, W: number, H: number, d: number, blocked: Uint8Array, [x0, y0, x1, y1]: Region['box']): Uint8Array {
+  // [x0, y0, x1, y1]: the shape's bounds, inclusive; every loop stays within them grown by d.
   const out = new Uint8Array(W * H), row = new Uint8Array(W * H);
-  if (x1 < 0) return out;
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (shape[y * W + x])
     for (let u = Math.max(0, x - d); u <= Math.min(W - 1, x + d); u++) row[y * W + u] = 1;
   for (let y = y0; y <= y1; y++) for (let x = Math.max(0, x0 - d); x <= Math.min(W - 1, x1 + d); x++) if (row[y * W + x])
     for (let v = Math.max(0, y - d); v <= Math.min(H - 1, y + d); v++) out[v * W + x] = 1;
-  for (let k = 0; k < W * H; k++) if (out[k] && blocked[k] && !shape[k]) out[k] = 0;
+  for (let y = Math.max(0, y0 - d); y <= Math.min(H - 1, y1 + d); y++) for (let x = Math.max(0, x0 - d); x <= Math.min(W - 1, x1 + d); x++) {
+    const k = y * W + x; if (out[k] && blocked[k] && !shape[k]) out[k] = 0;
+  }
   return out;
 }
 
@@ -71,9 +82,11 @@ function histMedian(h: Uint32Array, n: number): number {
 
 /** Square erosion keeps text away from every edge and hole, by 6% of the shorter dimension (at least 2px), or by
  * `fixed` px when given. */
-function maskOf(shape: Uint8Array, W: number, H: number, fixed?: number): Mask | null {
+function maskOf(shape: Uint8Array, W: number, H: number, fixed?: number, within?: Region['box']): Mask | null {
+  // `within`: the caller knows every set pixel lies in this box, so the bounds scan skips the rest of the page.
+  const [sx0, sy0, sx1, sy1] = within ?? [0, 0, W - 1, H - 1];
   let x0 = W, y0 = H, x1 = -1, y1 = -1;
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+  for (let y = Math.max(0, sy0); y <= Math.min(H - 1, sy1); y++) for (let x = Math.max(0, sx0); x <= Math.min(W - 1, sx1); x++) {
     if (!shape[y * W + x]) continue;
     if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
   }
@@ -130,6 +143,7 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
   const format = meta.format === 'png' ? 'png' : meta.format === 'webp' ? 'webp' : 'jpeg';
   const page = await sharp(bytes).removeAlpha().toColourspace('srgb').raw().toBuffer();
   const floor = sizeFloor(W, H);
+  let blocked: Uint8Array | undefined;
   const measurements: Measurements = new Map();
   const cjk = fontFor(lang) === FONTS.cjk;
   // Chosen per text: a text with letters the bundled face lacks letters wholly in Comic Neue (I3).
@@ -217,13 +231,10 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     // Last try before a box: letters may cross the outline by outlineOverlap(floor) px, never into another region's shape.
     let overlap = false;
     if (mask && !laid?.fits) {
-      const blocked = new Uint8Array(W * H);
-      for (const other of regions) {
-        if (other === r || !other.vision?.shape) continue;
-        const theirs = decodeRle(other.vision.shape, W, H);
-        if (theirs) for (let k = 0; k < W * H; k++) if (theirs[k]) blocked[k] = 1;
-      }
-      const wide = maskOf(dilate(shape, W, H, outlineOverlap(floor), blocked), W, H, TIGHT_MARGIN);
+      // Every region's shape, built once per page from the runs (no per-pixel pass); dilate skips the bubble's own.
+      blocked ??= shapesOf(regions, W, H);
+      const d = outlineOverlap(floor), b: Region['box'] = [mask.x0, mask.y0, mask.x0 + mask.w - 1, mask.y0 + mask.h - 1];
+      const wide = maskOf(dilate(shape, W, H, d, blocked, b), W, H, TIGHT_MARGIN, [b[0] - d, b[1] - d, b[2] + d, b[3] + d]);
       const over = wide && layout(text, { kind: 'mask', ...wide }, fitOpts);
       if (over && inShape(over)) { laid = over; used = wide; overlap = true; }
     }
