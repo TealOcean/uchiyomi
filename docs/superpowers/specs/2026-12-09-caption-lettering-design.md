@@ -87,10 +87,7 @@ In `node:26-alpine3.25`, on arm64 and on x64 (emulated), using `docker run --rm`
 
 If the package doesn't load, stop and report.
 
-The same check draws caption samples in three OFL candidate display fonts on synthetic outlined captions. The builder
-picks one and adds it to the font pack, with its licence. Comic Neue Bold stays for dialogue.
-
-### Engine check result (2026-12-09)
+The same check drew caption samples in candidate fonts; the owner chose the lettering font (below).
 
 Run in `node:26-alpine3.25` (`node@sha256:86e5f875…`) on arm64 natively and on x64 emulated.
 
@@ -109,10 +106,18 @@ Two findings shape the design:
    `"Comic Neue"` alone does. So the renderer splits text into runs by which registered font covers each character:
    the primary font, then the pack's Noto fallbacks in order. It measures and draws each run with its own font.
 
-**Display font: Bangers (OFL),** for captions on art. It is condensed, which helps widened vertical captions fit, and
-it reads as caption lettering. Comic Neue Bold stays for dialogue. The comparison against Luckiest Guy and Patrick
-Hand was drawn from synthetic samples. Bangers and its OFL licence are added to the font pack and to the test
-fixtures.
+**Lettering font: Takezo Condensed (OFL), for captions and dialogue alike** (owner, 2026-12-09). The owner chose it
+after side-by-side samples against Bangers, Takezo and Takezo Bold. The community's standard, CC Wild Words, is
+commercial, and Anime Ace may not be redistributed, so neither can ship in this public repo. Takezo is the closest
+open match to that look.
+- It covers Latin and Cyrillic. Other scripts fall back per character to the pack's Noto fonts.
+- It is 33 KB and isn't on google/fonts, so it ships in the repo itself (`bff/fonts/TakezoCondensed.otf` with
+  `OFL-Takezo.txt`, SHA-256 `ba0365db…3531`), not in the engine pack. Both images copy `bff/fonts/`.
+
+**Font settings** (owner, 2026-12-09): `TRANSLATE_FONT_DIALOGUE` and `TRANSLATE_FONT_CAPTION`, each a path to a font
+file (TTF or OTF) on the server, such as a licensed CC Wild Words in a mounted folder. Neither is set by default, and
+then Takezo Condensed is used. A set path that is missing or won't load is logged once and the default used, so
+pages never fail over a font.
 
 ### `letter.ts` (new)
 
@@ -186,6 +191,5 @@ fixtures.
 
 ## Left to the builder
 
-- **Display font:** which of the three candidates, chosen from the engine check's samples.
 - **`layout` internals:** the exact cost function and the hyphenation source (a small rule-based splitter, so no new
   dependency, unless the engine check shows canvas offers one).
