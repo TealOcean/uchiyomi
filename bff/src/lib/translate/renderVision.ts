@@ -17,15 +17,11 @@ import { letteringFamilies } from './fonts';
 
 /** Pixels a bubble's text-block boxes are widened by before they are erased (see renderVisionPage). */
 export const BLOCK_PAD = 3;
-/** Largest fraction of a bubble's whole text rect allowed outside its raw shape (the benchmark mark is 2%). */
-const RECT_OUTSIDE = 0.01;
-/** Fraction of `rect` (page px) outside `shape`. */
-function rectOutside(rect: Region['box'], shape: Uint8Array, W: number, H: number): number {
-  const x0 = Math.floor(rect[0]), y0 = Math.floor(rect[1]), x1 = Math.ceil(rect[2]), y1 = Math.ceil(rect[3]);
-  let out = 0;
-  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (x < 0 || y < 0 || x >= W || y >= H || !shape[y * W + x]) out++;
-  return out / Math.max(1, (x1 - x0) * (y1 - y0));
-}
+/**
+ * Bubble text may shrink below the page's size floor to this fraction of it before the bubble is boxed (owner,
+ * 2026-12-09: "option 3", a slightly smaller size inside the bubble beats a box or text over the outline).
+ */
+export const BUBBLE_FLOOR_SCALE = 0.85;
 /** A bubble's fallback inner margin in px, used only when its 6% margin cannot hold the text (fix-b1c). */
 export const TIGHT_MARGIN = 2;
 
@@ -172,18 +168,20 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
       const x1 = Math.min(W, Math.ceil(b[2]) + BLOCK_PAD), y1 = Math.min(H, Math.ceil(b[3]) + BLOCK_PAD);
       for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (shape[y * W + x]) erase(y * W + x);
     }
-    // Bubbles shrink to the floor (not start/2): a smaller size inside the shape beats a box. When the 6% margin refuses
+    // Bubbles shrink to their floor (not start/2): a smaller size inside the shape beats a box. When the 6% margin refuses
     // the source size, a tight mask (TIGHT_MARGIN px, plus each line's outline and antialias padding) is tried too, and
     // the larger fitting size wins (the 6% margin on a tie). It is tried whenever the 6% margin stops below the growth cap.
-    // Each line's rect fits the mask; the whole text rect (longest line by all lines) must also stay within the raw
-    // shape, to RECT_OUTSIDE of its area, or the candidate is refused (errs toward boxing).
-    const inShape = (l: Laid) => l.fits && rectOutside(l.rect, shape, W, H) <= RECT_OUTSIDE;
-    let laid = mask ? layout(text, { kind: 'mask', ...mask }, { ...opts, shrinkToFloor: true }) : null;
+    // Each line's own rect (with its outline and antialias padding) must lie inside the mask on every row it covers, so
+    // the letters stay inside the bubble. The whole text block's rectangle is not checked: an oval always clips its
+    // corners while every letter is inside. Bubbles may go down to BUBBLE_FLOOR_SCALE of the page's floor.
+    const fitOpts = { ...opts, floor: Math.max(12, Math.round(BUBBLE_FLOOR_SCALE * floor)), shrinkToFloor: true };
+    const inShape = (l: Laid) => l.fits;
+    let laid = mask ? layout(text, { kind: 'mask', ...mask }, fitOpts) : null;
     let used = mask;
     if (laid && !inShape(laid)) laid = null;
     if (mask && (!laid || laid.size < opts.max)) {
       const tight = maskOf(shape, W, H, TIGHT_MARGIN);
-      const near = tight && layout(text, { kind: 'mask', ...tight }, { ...opts, shrinkToFloor: true });
+      const near = tight && layout(text, { kind: 'mask', ...tight }, fitOpts);
       if (near && inShape(near) && (!laid || near.size > laid.size)) { laid = near; used = tight; }
     }
     if (used) entry.mask = { bounds: used.bounds,
