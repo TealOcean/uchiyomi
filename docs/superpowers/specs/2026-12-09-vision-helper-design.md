@@ -252,3 +252,26 @@ As in the assessment's fork-changes table, with the two steps:
   the front end's alone after the idle time.
 - `install.sh` then `uninstall.sh --yes` with a test label, port and root under a temporary folder leaves nothing.
 - The fork's history holds no private host, address, domain or key.
+
+### Live acceptance result (2026-12-09)
+
+Accepted by the owner on 2026-12-09, with one known limit. The run read a 20-page chapter in the reader, with
+oMLX translating, after the chapter's stored translations had been cleared. The helper was at the build that
+includes the decimal-box and sound-effect fixes. Timings come from the helper's log, and memory from a sampler of
+the model process.
+
+| Mark | Target | Result |
+|------|--------|--------|
+| Cold step 1 (model load) | ≤ 30 s | 8.85 s, met |
+| Warm step 1 | ≤ 3 s | 1.14–1.53 s, median 1.25 s, over 77 pages with read-ahead; met |
+| Patches | ready on ≥ 18 of 20 | every patch request answered 200, none timed out; met (the reader asks only for pages with captions) |
+| Peak footprint | ≤ 10 GB | 5.83 GiB, met |
+| After idle | front end alone | the model process exited 5 min after the last page; front end 51 MiB; met |
+| Server errors | none | 0 HTTP 500s in uchiyomi |
+| By eye | English on every page | 20 of 20 pages |
+
+**Known limit.** Now and then a speech bubble keeps part of its Japanese under the English. The owner saw it
+in a burst bubble holding vertical text. Three synthetic pages did not reproduce it: a burst with one column,
+one with three columns, and three centred columns at two large sizes. In each, the columns were found, assigned to
+their bubble and erased. The cause is still unknown. The next step is to run the helper on a clean original of an
+affected page.
