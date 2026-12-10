@@ -17,11 +17,10 @@ test('without Comic Neue in the pack, accented text keeps Takezo, warns once wit
   resetLetteringFontsForTest();
   const warnings: string[] = [];
   t.mock.method(console, 'warn', (...args: unknown[]) => { warnings.push(args.join(' ')); });
-  assert.equal(letteringFamilies('caption', 'es', empty, 'Café déjà vu')[0], 'Takezo Condensed');
-  assert.equal(letteringFamilies('dialogue', 'fr', empty, 'Ça va très bien')[0], 'Takezo Condensed');
+  assert.equal(letteringFamilies('caption', 'es', empty)[0], 'Takezo Condensed');
+  assert.equal(letteringFamilies('dialogue', 'fr', empty)[0], 'Takezo Condensed');
   const notice = warnings.filter((w) => w.includes('Comic Neue is not available'));
   assert.equal(notice.length, 1, `one Comic Neue warning: ${JSON.stringify(warnings)}`);
-  assert.ok(!notice[0].includes('Café') && !notice[0].includes('déjà'), 'the warning never includes the text');
   const W = 300, H = 200;
   const page = await sharp({ create: { width: W, height: H, channels: 3, background: 'white' } }).png().toBuffer();
   const report: GroupReport[] = [];

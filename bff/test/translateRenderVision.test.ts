@@ -271,11 +271,15 @@ test('concurrent helper renders stay byte-identical while region layout yields',
 });
 
 // I3 end to end: a caption whose letters Takezo lacks is lettered wholly in Comic Neue; an English one keeps Takezo.
-test('an accented caption is lettered in Comic Neue and an English caption in Takezo, through the page renderer', async () => {
+test('Spanish captions letter in Comic Neue and an English caption in Takezo, through the page renderer', async () => {
   const before = await encode(pageRaw({ art: true }));
   const accented: GroupReport[] = [], english: GroupReport[] = [];
   await renderVisionPage(before, [region({ text: 'Señor, qué pasó', vision: vision('caption') })], [await greenPatch()], 'es', FONTS, accented);
   await renderVisionPage(before, [region({ text: 'This is a caption', vision: vision('caption') })], [await greenPatch()], 'en', FONTS, english);
   assert.equal(accented[0].font, 'Comic Neue');
   assert.equal(english[0].font, 'Takezo Condensed');
+  // Per language (owner, 2026-12-10): an accent-free Spanish caption letters in Comic Neue too.
+  const plain: GroupReport[] = [];
+  await renderVisionPage(before, [region({ text: 'VAMOS', vision: vision('caption') })], [await greenPatch()], 'es', FONTS, plain);
+  assert.equal(plain[0].font, 'Comic Neue');
 });

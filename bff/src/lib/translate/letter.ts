@@ -178,16 +178,6 @@ function covers(char: string, family: string): boolean {
 export function hasFamily(family: string): boolean {
   return GlobalFonts.has(family);
 }
-/** Whether `family` cannot draw `char` (real cmap and ink, as runs() decides). */
-export function missingFrom(char: string, family: string): boolean {
-  return !covers(char, family);
-}
-
-export function drawsMissing(text: string, family: string, fallback: string): boolean {
-  for (const char of new Set(text)) if (!covers(char, family) && covers(char, fallback)) return true;
-  return false;
-}
-
 /** Keep contiguous characters in a face together, preserving kerning and script shaping. */
 export function runs(text: string, families: string[]): { text: string; family: string }[] {
   const result: { text: string; family: string }[] = [];

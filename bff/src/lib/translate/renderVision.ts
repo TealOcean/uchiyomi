@@ -112,8 +112,8 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
   const measurements: Measurements = new Map();
   const cjk = fontFor(lang) === FONTS.cjk;
   // Chosen per text: a text with letters the bundled face lacks letters wholly in Comic Neue (I3).
-  const fontOf = (kind: 'dialogue' | 'caption', text: string) =>
-    letteringFamilies(kind, lang, fontDir, text).map((family) => JSON.stringify(family)).join(', ');
+  const fontOf = (kind: 'dialogue' | 'caption') =>
+    letteringFamilies(kind, lang, fontDir).map((family) => JSON.stringify(family)).join(', ');
   // The group's first lettering family, as reported (GroupReport.font).
   const primaryOf = (faces: string): string => JSON.parse(faces.split(', ')[0]);
   const bubbles: { laid: Laid; style: Style; font: string; entry: GroupReport }[] = [];
@@ -131,7 +131,7 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     const text = prepareTranslation(r.text, lang).trim();
     if (v?.cls === 'sfx' || !text) continue;
     if (!v) {
-      const bg = backgroundOf({ data: page, W, H }, normalizeBox(r.box, W, H)), faces = fontOf('caption', text);
+      const bg = backgroundOf({ data: page, W, H }, normalizeBox(r.box, W, H)), faces = fontOf('caption');
       boxes.push({ r, text, bg: bg.rgb, dark: bg.dark, font: faces, entry: { ...entryFor(r, text, bg.dark), font: primaryOf(faces) },
         opts: { measurements, font: faces, start: Math.max(floor, r.letter), max: Math.max(floor, r.letter), floor, cjk, outline: 0 } });
       continue;
@@ -158,7 +158,7 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     const { size: start } = sourceLettering(v.blocks, Array.from(r.source.replace(/\s/gu, '')).length, floor,
       ink ? { inside: ink, W, H } : null);
     const outlineWidth = (size: number) => v.outline ? Math.max(2, Math.round(0.12 * size)) : 0;
-    const dialogue = fontOf('dialogue', text);
+    const dialogue = fontOf('dialogue');
     const opts: LayoutOpts = { measurements, font: dialogue, start, max: 1.5 * start, floor, cjk, outline: outlineWidth };
     const entry = entryFor(r, text, dark);
     entry.font = primaryOf(dialogue);
@@ -231,7 +231,7 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     const ink = decodeRle(v.ink, W, H);
     const { vertical, size: start } = sourceLettering(v.blocks, Array.from(r.source.replace(/\s/gu, '')).length, floor,
       ink ? { inside: ink, W, H } : null);
-    const faces = fontOf('caption', text);
+    const faces = fontOf('caption');
     const opts: LayoutOpts = { measurements, font: faces, start, max: 1.5 * start, floor, cjk, tilt: v.tilt,
       outline: (size) => captionStyle(v.fill, v.outline, size, dark).outlineWidth };
     const entry = entryFor(r, text, dark);

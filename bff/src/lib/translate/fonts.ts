@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { drawsMissing, hasFamily, missingFrom, registerCanvasFont, registerCanvasFonts } from './letter';
+import { hasFamily, registerCanvasFont, registerCanvasFonts } from './letter';
 import { FONTS, fontFor } from './render';
 
 type Kind = 'dialogue' | 'caption';
@@ -39,13 +39,28 @@ function settings(): Record<Kind, string> {
 const LATIN_FALLBACK = 'Comic Neue';
 
 /**
- * Select lettering faces; runs() handles per-character fallback in this order. With `text`, the bundled face is kept
- * only when it has every letter of that text that Comic Neue has (real cmap and ink, I3): Takezo lacks accented
- * Latin, so "Café" letters in Comic Neue as a whole rather than mixing faces mid-word. Only letters and marks decide:
- * Takezo also lacks ’ ¿ ° and the like, and an English "DON’T" must stay in Takezo (those fall back one by one, as
- * before). A user font setting always wins.
+ * Lettering face by target language (owner, 2026-12-10: "per language"): accented Latin languages always letter in
+ * Comic Neue, which has their letters (Takezo has no accented Latin, review-1 I3); English letters in Takezo, and so
+ * does Russian (Takezo covers Cyrillic; its pack has no Comic Neue). Arabic and CJK use their script's pack font.
+ * Every target in prompt.ts's TARGETS has an entry (a test checks), so a new target can't fall to the wrong side
+ * silently. A language not listed letters as English does, matching targetName's English default.
  */
-export function letteringFamilies(kind: Kind, lang: string, fontDir: string, text?: string): string[] {
+export const LETTERING_BY_LANG: Record<string, 'takezo' | 'comic-neue' | 'script'> = {
+  en: 'takezo', ru: 'takezo',
+  es: 'comic-neue', fr: 'comic-neue', de: 'comic-neue', pt: 'comic-neue', 'pt-br': 'comic-neue',
+  ja: 'script', zh: 'script', ar: 'script',
+};
+export function letteringFor(lang: string): 'takezo' | 'comic-neue' | 'script' {
+  const l = lang.toLowerCase().replace('_', '-');
+  return LETTERING_BY_LANG[l] ?? LETTERING_BY_LANG[l.split('-')[0]] ?? 'takezo';
+}
+
+/**
+ * Select lettering faces; runs() handles per-character fallback in this order. A user font setting always wins.
+ * Comic Neue comes from the download pack: when it isn't there, the selected face is kept, its missing letters fall
+ * back per character, and one warning (never the text) says so.
+ */
+export function letteringFamilies(kind: Kind, lang: string, fontDir: string): string[] {
   const selected = settings(), dir = path.resolve(fontDir);
   if (!packDirectories.has(dir)) {
     try { registerCanvasFonts(dir); }
@@ -55,19 +70,15 @@ export function letteringFamilies(kind: Kind, lang: string, fontDir: string, tex
   const script = fontFor(lang);
   // FONTS contains Pango descriptions; canvas needs the family without the weight suffix.
   const pack = script[1].split(',').map((family) => family.trim().replace(/ Bold$/, ''));
-  const scriptPrimary = script === FONTS.arabic || script === FONTS.cjk;
   const rest = pack.filter((family) => family !== LATIN_FALLBACK);
-  if (scriptPrimary) return [...new Set([pack[0], ...rest])];
-  const letters = text?.replace(/[^\p{L}\p{M}]/gu, '') ?? '';
-  if (!custom.has(kind) && pack.includes(LATIN_FALLBACK) && drawsMissing(letters, selected[kind], LATIN_FALLBACK)) {
-    return [...new Set([LATIN_FALLBACK, ...rest])];
-  }
-  // Fail safe when the pack lacks Comic Neue: keep the selected face, letters fall back per character. Say so once,
-  // never with the text.
-  if (!custom.has(kind) && pack.includes(LATIN_FALLBACK) && !warnedNoLatinFallback && !hasFamily(LATIN_FALLBACK)
-    && [...new Set(letters)].some((char) => missingFrom(char, selected[kind]))) {
-    warnedNoLatinFallback = true;
-    console.warn(`[translate] ${LATIN_FALLBACK} is not available; accented letters fall back per character`);
+  const rule = letteringFor(lang);
+  if (rule === 'script' || script === FONTS.arabic || script === FONTS.cjk) return [...new Set([pack[0], ...rest])];
+  if (rule === 'comic-neue' && !custom.has(kind)) {
+    if (pack.includes(LATIN_FALLBACK) && hasFamily(LATIN_FALLBACK)) return [...new Set([LATIN_FALLBACK, ...rest])];
+    if (!warnedNoLatinFallback) {
+      warnedNoLatinFallback = true;
+      console.warn(`[translate] ${LATIN_FALLBACK} is not available; accented letters fall back per character`);
+    }
   }
   return [...new Set([selected[kind], ...rest])];
 }

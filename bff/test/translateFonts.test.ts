@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { GlobalFonts } from '@napi-rs/canvas';
-import { letteringFamilies, resetLetteringFontsForTest } from '../src/lib/translate/fonts';
+import { LETTERING_BY_LANG, letteringFamilies, letteringFor, resetLetteringFontsForTest } from '../src/lib/translate/fonts';
+import { TARGET_LANGS } from '../src/lib/translate/prompt';
 import { canvasFor, drawLettering, layout, runs } from '../src/lib/translate/letter';
 
 const FONT_DIR = path.join(__dirname, 'fixtures', 'fonts');
@@ -76,10 +77,14 @@ test('font override is used and a bad one falls back', (t) => {
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
 });
 
-test('default family is Takezo Condensed for Latin targets and the script font for ja/zh/ar', () => {
+test('default family is Takezo for English and Russian, Comic Neue for accented Latin targets, the script font for ja/zh/ar', () => {
   for (const kind of ['dialogue', 'caption'] as const) {
-    for (const lang of ['en', 'fr', 'EN-us', 'ru']) {
+    for (const lang of ['en', 'EN-us', 'ru']) {
       assert.deepEqual(letteringFamilies(kind, lang, FONT_DIR), ['Takezo Condensed', 'Noto Sans', 'Noto Sans SC']);
+    }
+    // Owner, 2026-12-10: accented Latin languages letter in Comic Neue, whatever the text.
+    for (const lang of ['fr', 'es', 'DE', 'pt_BR']) {
+      assert.deepEqual(letteringFamilies(kind, lang, FONT_DIR), ['Comic Neue', 'Noto Sans', 'Noto Sans SC']);
     }
     for (const lang of ['ja', 'zh', 'ZH_tw', 'ja-JP']) {
       assert.deepEqual(letteringFamilies(kind, lang, FONT_DIR), ['Noto Sans SC', 'Noto Sans']);
@@ -129,36 +134,40 @@ test('relative and unreadable overrides warn once per setting without disclosing
   assert.ok(!logged.includes('EACCES'));
 });
 
-// I3: Takezo has no accented Latin, so per-letter fallback drew "Caf|é|" with a lowercase sans é between capitals.
-test('a text with letters Takezo lacks letters wholly in Comic Neue; a text Takezo covers keeps Takezo', () => {
-  for (const [lang, text] of [['es', '¿Señor, qué pasó?'], ['fr', 'Déjà vu, ça! Café'], ['de', 'Straße über']]) {
+// Owner, 2026-12-10 ("per language"): one table decides, and every target language has an entry.
+test('every target language has a lettering rule, and accented Latin languages letter wholly in Comic Neue', () => {
+  for (const lang of TARGET_LANGS) assert.ok(lang in LETTERING_BY_LANG, `${lang} has no lettering rule`);
+  for (const lang of TARGET_LANGS) {
+    const rule = letteringFor(lang), families = letteringFamilies('caption', lang, FONT_DIR);
+    if (rule === 'comic-neue') assert.equal(families[0], 'Comic Neue', lang);
+    if (rule === 'takezo') assert.equal(families[0], 'Takezo Condensed', lang);
+    if (rule === 'script') assert.ok(!['Comic Neue', 'Takezo Condensed'].includes(families[0]), lang);
+  }
+  // Accented texts draw in one face, and so does an accent-free text in the same language (no mixed looks per page).
+  for (const [lang, text] of [['es', '¿Señor, qué pasó?'], ['es', '¡VAMOS!'], ['fr', 'Déjà vu, ça! Café'], ['de', 'Straße über']]) {
     for (const kind of ['dialogue', 'caption'] as const) {
-      const families = letteringFamilies(kind, lang, FONT_DIR, text);
+      const families = letteringFamilies(kind, lang, FONT_DIR);
       assert.equal(families[0], 'Comic Neue');
       assert.deepEqual(runs(text, families), [{ text, family: 'Comic Neue' }], `${kind} ${lang} draws in one family`);
     }
   }
-  // Punctuation Takezo lacks (’ ¿ °) doesn't move a text off it; only letters decide.
-  const english = 'HELLO there, DON’T go! 30°, ¿OK?';
-  const families = letteringFamilies('caption', 'fr', FONT_DIR, english);
-  assert.equal(families[0], 'Takezo Condensed');
-  assert.ok(runs(english, families).filter((run) => run.family === 'Takezo Condensed').map((run) => run.text).join('').includes('HELLO there, DON'));
-  // A letter neither Latin face has (Greek) doesn't move the text off Takezo; that letter alone falls back.
-  assert.equal(letteringFamilies('caption', 'en', FONT_DIR, 'Hi Ω!')[0], 'Takezo Condensed');
+  // English is always Takezo; a letter it lacks falls back alone (owner: English always Takezo).
+  assert.equal(letteringFamilies('dialogue', 'en', FONT_DIR)[0], 'Takezo Condensed');
+  assert.equal(letteringFor('xx'), 'takezo', 'an unknown language letters as English does');
 });
 
-test('a user font setting still wins over the accented-text fallback', () => {
+test('a user font setting still wins over the accented-language Comic Neue', () => {
   // The user's font lacks the accents too (Takezo's own file, under its declared family): it is still used.
   const takezo = path.join(FONT_DIR, 'TakezoCondensed.otf'), text = 'Café déjà vu';
   process.env.TRANSLATE_FONT_CAPTION = takezo;
-  const caption = letteringFamilies('caption', 'fr', FONT_DIR, text);
+  const caption = letteringFamilies('caption', 'fr', FONT_DIR);
   assert.equal(caption[0], 'Takezo');
   assert.ok(runs(text, caption).some((run) => run.family === 'Takezo'));
-  assert.equal(letteringFamilies('dialogue', 'fr', FONT_DIR, text)[0], 'Comic Neue');
+  assert.equal(letteringFamilies('dialogue', 'fr', FONT_DIR)[0], 'Comic Neue');
   resetLetteringFontsForTest();
   process.env.TRANSLATE_FONT_DIALOGUE = takezo;
-  assert.equal(letteringFamilies('dialogue', 'es', FONT_DIR, '¿Señor?')[0], 'Takezo');
+  assert.equal(letteringFamilies('dialogue', 'es', FONT_DIR)[0], 'Takezo');
   process.env.TRANSLATE_FONT_CAPTION = BANGERS;
   resetLetteringFontsForTest();
-  assert.equal(letteringFamilies('caption', 'es', FONT_DIR, '¿Señor?')[0], 'Bangers');
+  assert.equal(letteringFamilies('caption', 'es', FONT_DIR)[0], 'Bangers');
 });
