@@ -118,7 +118,8 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
   const primaryOf = (faces: string): string => JSON.parse(faces.split(', ')[0]);
   const bubbles: { laid: Laid; style: Style; font: string; entry: GroupReport }[] = [];
   const captions: { r: Region; pasted: boolean; patch?: Patch }[] = [];
-  const boxes: { r: Region; text: string; dark: boolean; bg: [number, number, number]; opts: LayoutOpts; font: string; entry: GroupReport }[] = [];
+  // `free`: the source is already erased (a bubble's ink) or covered (a pasted patch), so the box need not cover it.
+  const boxes: { r: Region; text: string; dark: boolean; bg: [number, number, number]; opts: LayoutOpts; font: string; entry: GroupReport; free?: boolean }[] = [];
   const drawn: Region['box'][] = [];
   const entryFor = (r: Region, text: string, dark: boolean): GroupReport => ({
     n: 1, boxes: r.vision?.blocks ?? r.lines ?? [r.box], source: r.source, text, letter: r.letter, dark,
@@ -194,7 +195,7 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     }
     if (used) entry.mask = { bounds: used.bounds,
       centroidInside: !!used.inside[(Math.round(used.cy) - used.y0) * used.w + Math.round(used.cx) - used.x0] };
-    if (!used || !laid?.fits) { boxes.push({ r, text, bg, dark, opts, font: dialogue, entry }); continue; }
+    if (!used || !laid?.fits) { boxes.push({ r, text, bg, dark, opts, font: dialogue, entry, free: true }); continue; }
     // Keep the helper's colour only with a luminance gap of at least 60/255.
     const fill: Style['fill'] = v.fill && Math.abs(lum(...v.fill) - lum(...bg)) >= 60 ? v.fill : dark ? [255, 255, 255] : [0, 0, 0];
     Object.assign(entry, { outcome: laid.size < start ? 'scaled' : 'fit', room: [used.bounds[2] - used.bounds[0], used.bounds[3] - used.bounds[1]],
@@ -267,13 +268,15 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
       Object.assign(entry, { outcome: 'art', room: [room[2] - room[0], room[3] - room[1]], size: best.laid.size,
         glyphPx: best.laid.size, textRect: best.rect, wrap: cjk ? 'char' : 'word' });
       report?.push(entry);
-    } else boxes.push({ r, text, bg: bg.rgb, dark: bg.dark, opts, font: faces, entry });
+    } else boxes.push({ r, text, bg: bg.rgb, dark: bg.dark, opts, font: faces, entry, free: pasted });
   }
   // Fallback boxes are last; they grow around the source and avoid every earlier claim.
-  for (const { r, text, bg, dark, opts, font, entry } of boxes) {
+  // Boxes are drawn under all lettering, so a box can never hide another region's text.
+  const lettering = commands.splice(0);
+  for (const { r, text, bg, dark, opts, font, entry, free } of boxes) {
     await yieldRegion();
     const obstacles = [...regions.filter((other) => other !== r).map((other) => normalizeBox(other.box, W, H)), ...drawn];
-    const box = captionBox(text, normalizeBox(r.box, W, H), obstacles, W, H, opts);
+    const box = captionBox(text, normalizeBox(r.box, W, H), obstacles, W, H, opts, free);
     const [x0, y0, x1, y1] = box.area, radius = Math.round(Math.min(x1 - x0, y1 - y0) * 0.18);
     commands.push({ bounds: [Math.min(x0, box.laid.rect[0]), Math.min(y0, box.laid.rect[1]),
       Math.max(x1, box.laid.rect[2]), Math.max(y1, box.laid.rect[3])], draw: (ctx) => {
@@ -287,6 +290,7 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
       breaks: cjk ? undefined : midWordBreaks(text, box.laid.lines) });
     report?.push(entry);
   }
+  commands.push(...lettering);
   // Tiles handle long strips and wide scans under the same pool budget. No await while borrowed.
   const tileW = Math.min(W, 4096), tileH = Math.min(16384, Math.floor(PIXEL_BUDGET / (4 * tileW)));
   for (let y = 0; y < H; y += tileH) for (let x = 0; x < W; x += tileW) {

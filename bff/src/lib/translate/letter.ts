@@ -581,7 +581,7 @@ export function* freeArea(area: Area, vertical: boolean, obstacles: Laid['rect']
 
 /** Canvas counterpart of renderPage's padded, rounded caption box and bounded growth. */
 export function captionBox(text: string, anchor: Laid['rect'], obstacles: Laid['rect'][], W: number, H: number,
-  o: LayoutOpts): { area: Laid['rect']; inner: Laid['rect']; laid: Laid } {
+  o: LayoutOpts, free = false): { area: Laid['rect']; inner: Laid['rect']; laid: Laid } {
   const pad = Math.round(Math.min(anchor[2] - anchor[0], anchor[3] - anchor[1]) * 0.12) + 4;
   const caption: Laid['rect'] = [Math.max(0, anchor[0] - pad), Math.max(0, anchor[1] - pad), Math.min(W, anchor[2] + pad), Math.min(H, anchor[3] + pad)];
   const measure = (area: Laid['rect'], emergency = false, refit = false) => {
@@ -595,6 +595,25 @@ export function captionBox(text: string, anchor: Laid['rect'], obstacles: Laid['
   const padding: Laid['rect'][] = [[caption[0], caption[1], anchor[0], caption[3]], [caption[0], caption[1], caption[2], anchor[1]],
     [anchor[2], caption[1], caption[2], caption[3]], [caption[0], anchor[3], caption[2], caption[3]]];
   for (let side = 0; side < 4; side++) if (obstacles.some((b) => intersects(padding[side], b))) room[side] = anchor[side];
+  // A free box (its source already erased or covered) around a tall, narrow source would be a column of one-word lines
+  // (owner, 2026-12-10). It is centred on the source instead, at most twice as tall as wide, clear of every obstacle.
+  const [aw, ah] = [anchor[2] - anchor[0], anchor[3] - anchor[1]];
+  if (free && ah > 2 * aw) {
+    const cx = (anchor[0] + anchor[2]) / 2, cy = (anchor[1] + anchor[3]) / 2;
+    for (let w = 2 * aw; w <= Math.min(W, 8 * aw); w += aw) {
+      const h = Math.min(ah, H, 2 * w), x0 = Math.min(Math.max(0, cx - w / 2), W - w), y0 = Math.min(Math.max(0, cy - h / 2), H - h);
+      const area: Laid['rect'] = [Math.round(x0), Math.round(y0), Math.round(x0 + w), Math.round(y0 + h)];
+      const first = measure(area, false, true);
+      if (!first.laid.fits) continue;
+      // Shrink the box to the text (keeping its margin), still centred on the source.
+      const m = first.inner[0] - area[0], tw = first.laid.width + 2 * m + 2, th = first.laid.lines.length * first.laid.lineHeight + 2 * m + 2;
+      const tx = Math.min(Math.max(0, cx - tw / 2), W - tw), ty = Math.min(Math.max(0, cy - th / 2), H - th);
+      const tight: Laid['rect'] = [Math.floor(tx), Math.floor(ty), Math.ceil(tx + tw), Math.ceil(ty + th)];
+      const fitted = measure(tight, false, true), column = (r: Laid['rect']) => r[3] - r[1] > 2 * (r[2] - r[0]);
+      const best = fitted.laid.fits && !column(fitted.area) ? fitted : first;
+      if (!obstacles.some((b) => intersects(best.area, b))) return best;
+    }
+  }
   let chosen = measure(room, false, true);
   if (chosen.laid.fits) return chosen;
   const areaOf = (b: Laid['rect']) => (b[2] - b[0]) * (b[3] - b[1]), cap = Math.floor(W * H * 0.25);

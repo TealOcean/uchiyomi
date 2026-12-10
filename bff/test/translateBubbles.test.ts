@@ -388,3 +388,26 @@ test('mid-word break count follows a word broken across lines', () => {
   assert.deepEqual(midWordBreaks('UH-HUH OK', ['UH-', 'HUH OK']), { midWord: 1, bare: 1 }, 'a break after the word\'s own hyphen counts as bare (unsafe side)');
   assert.deepEqual(midWordBreaks('HELLO THERE', ['HELLO', 'THERE']), { midWord: 0, bare: 0 });
 });
+
+// Owner, 2026-12-10: "the speech bubble grew super tall, even though the text was pretty small". A tall, narrow bubble
+// whose English fits nowhere inside it is boxed around its own (already erased) source: a column of one-word lines.
+test('a boxed tall narrow bubble gets a box no more than twice as tall as it is wide', async () => {
+  const blocks: Box = [312, 30, 328, 370];
+  const r = bubble('WE HAVE TO FIND HIM BEFORE THE SUN GOES DOWN TONIGHT', blocks);
+  r.vision!.shape = mask((x, y) => ((x + 0.5 - 320) / 12) ** 2 + ((y + 0.5 - 200) / 180) ** 2 < 1);
+  const { report } = await draw([r]);
+  assert.equal(report[0].outcome, 'boxed');
+  const [x0, y0, x1, y1] = report[0].paint!;
+  assert.ok((y1 - y0) / (x1 - x0) <= 2, `box ${x1 - x0}x${y1 - y0} is a column`);
+});
+// Text drawn by one region is never painted over by another region's fallback box (boxes go under all lettering).
+test("a fallback box never paints over another bubble's drawn text", async () => {
+  const solo = await draw([bubble()]);
+  const rect = solo.report[0].textRect!;
+  const dark = pixelsMatching(solo.pixels, ([v]) => v < 100, rect);
+  assert.ok(dark.length > 50);
+  const ocr: renderer.Region = { box: [rect[0] - 10, rect[1] - 10, rect[2] + 10, rect[3] + 10], text: 'A VERY LONG LINE OF NOTES', source: 'notes', letter: 20 };
+  const both = await draw([bubble(), ocr]);
+  const kept = dark.filter(([x, y]) => both.pixels[(y * W + x) * 3] < 100).length;
+  assert.ok(kept >= 0.95 * dark.length, `${kept} of ${dark.length} text pixels survive`);
+});
