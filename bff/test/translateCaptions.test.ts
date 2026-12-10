@@ -106,7 +106,20 @@ test('vertical caption widens into horizontal English', async () => {
   const rect = report[0].textRect!;
   assert.equal(report[0].outcome, 'art');
   assert.ok(rect[2] - rect[0] > 30 && rect[2] - rect[0] > rect[3] - rect[1]);
-  assert.ok(!intersects(rect, neighbour.box)); assert.ok(report[0].size! >= 30);
+  // With no ink, 30×140 / 13 source characters estimates below the floor: start 12, growth cap 18.
+  assert.ok(!intersects(rect, neighbour.box)); assert.ok(report[0].size! >= sizeFloor(W, H) && report[0].size! <= 18);
+});
+
+test('a one-block caption of vertical columns widens', async () => {
+  const r = caption([290, 50, 350, 350], 'WWWWWWWWWWWWWWWWWWWW');
+  r.source = '字'.repeat(30); r.vision!.blocks = [r.box];
+  r.vision!.shape = mask((x, y) => x >= 290 && x < 350 && y >= 50 && y < 350);
+  r.vision!.ink = mask((x, y) => (x >= 294 && x < 312 || x >= 328 && x < 346)
+    && y >= 50 && y < 348 && (y - 50) % 20 < 18);
+  const { report } = await draw([r], [await patch(r, 128)]);
+  assert.equal(report[0].outcome, 'art');
+  assert.ok(report[0].room![0] > 60, 'vertical source widens its free area');
+  assert.ok(report[0].textRect![2] - report[0].textRect![0] > 60);
 });
 
 test('two captions do not overlap', async () => {
@@ -170,12 +183,22 @@ test('unpatched short readings still get a canvas box with light text on a dark 
   assert.equal(points(pixels, (v) => v < 20, report[0].paint!).length, 0, 'plain box has no outline');
 });
 
-test('caption canvas may shrink below half the source size down to the page floor', async () => {
+test('caption canvas may shrink from the source estimate down to the page floor', async () => {
   const r = caption([150, 150, 490, 168], 'Readable English');
   r.vision!.blocks = [[150, 150, 490, 250]];
   const { report } = await draw([r], [await patch(r, 128)]);
   assert.equal(report[0].outcome, 'art');
   assert.ok(report[0].size! < 50 && report[0].size! >= sizeFloor(W, H));
+  assert.equal(report[0].size, 12);
+});
+
+test('caption needing less than half its estimated source size is boxed', async () => {
+  const r = caption([150, 150, 490, 168], 'Readable English');
+  r.source = '字字'; r.vision!.blocks = [[220, 80, 420, 300]];
+  r.vision!.ink = mask((x, y) => x >= 270 && x < 370 && y >= 80 && y < 300);
+  const { report } = await draw([r], [await patch(r, 128)]);
+  assert.equal(report[0].outcome, 'boxed');
+  assert.ok(report[0].size! >= sizeFloor(W, H));
 });
 
 test('caption reports follow drawing order with fallback boxes last', async () => {

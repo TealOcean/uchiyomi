@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import sharp from 'sharp';
 import * as renderer from '../src/lib/translate/render';
-import { renderVisionPage } from '../src/lib/translate/renderVision';
-import { resetLetteringFontsForTest } from '../src/lib/translate/fonts';
+import { renderVisionPage, TIGHT_MARGIN } from '../src/lib/translate/renderVision';
+import { layout } from '../src/lib/translate/letter';
+import { letteringFamilies, resetLetteringFontsForTest } from '../src/lib/translate/fonts';
 import type { Patch, Rle } from '../src/lib/translate/vision';
 
 const W = 640, H = 400, FONT_DIR = path.join(__dirname, 'fixtures/fonts');
@@ -62,6 +63,54 @@ function pixelsMatching(data: Buffer, matches: (rgb: number[]) => boolean, box: 
   return found;
 }
 
+// Whole helper blocks must not be mistaken for a single source glyph.
+function wholeBlock(w: number, h: number, characters: number, sw: number, sh: number): renderer.Region {
+  const box: Box = [Math.floor(320 - w / 2), Math.floor(200 - h / 2), Math.floor(320 - w / 2) + w, Math.floor(200 - h / 2) + h];
+  const length = Math.round(characters * 2.6);
+  const text = Array.from({ length: Math.ceil(length / 5) }, (_, i) => 'word'.slice(0, Math.min(4, length - i * 5))).join(' ');
+  const r = bubble(text, box); r.source = '字'.repeat(characters);
+  r.vision!.shape = mask((x, y) => ((x + 0.5 - 320) / (sw / 2)) ** 2 + ((y + 0.5 - 200) / (sh / 2)) ** 2 < 1);
+  const rows = Math.ceil(characters / 2), pitch = Math.floor(h / rows), size = Math.max(6, pitch - 2);
+  r.vision!.ink = mask((x, y) => {
+    for (let i = 0; i < characters; i++) {
+      const col = Math.floor(i / rows), row = i % rows;
+      if (within(x, y, [box[0] + col * (w - size), box[1] + row * pitch,
+        box[0] + col * (w - size) + size, box[1] + row * pitch + size])) return true;
+    }
+    return false;
+  });
+  return r;
+}
+
+test('one whole-bubble block of two vertical columns', async () => {
+  const r = wholeBlock(126, 158, 18, 207, 288);
+  r.text = 'one two three four five six seven eight nine ten';
+  const { report } = await draw([r]);
+  assert.ok(['fit', 'scaled'].includes(report[0].outcome));
+  assert.ok(report[0].size! >= 14 && report[0].size! <= 40, `size ${report[0].size}`);
+});
+
+test('whole-block fallback counts nonspace source code points', async () => {
+  const r = wholeBlock(126, 158, 18, 207, 288);
+  r.source = '𠀀 \n'.repeat(18); r.vision!.ink = mask(() => false);
+  const { report } = await draw([r]);
+  assert.ok(['fit', 'scaled'].includes(report[0].outcome));
+  assert.ok(Math.abs(report[0].size! - 22.44819) < 0.001, `size ${report[0].size}`);
+});
+
+for (const [w, h, characters, sw, sh] of [[126, 158, 18, 207, 288], [160, 274, 31, 261, 328],
+  [115, 180, 15, 161, 226], [114, 183, 13, 171, 237]]) {
+  test(`real block geometry ${w}x${h}`, async (t) => {
+    const { report } = await draw([wholeBlock(w, h, characters, sw, sh)]);
+    assert.ok(['fit', 'scaled'].includes(report[0].outcome));
+    assert.ok(report[0].size! >= renderer.sizeFloor(W, H));
+    t.diagnostic(`drawn size ${report[0].size}, outcome ${report[0].outcome}`);
+    const b = report[0].textRect!;
+    for (let y = Math.floor(b[1]); y < Math.ceil(b[3]); y++) for (let x = Math.floor(b[0]); x < Math.ceil(b[2]); x++)
+      assert.ok(((x + 0.5 - 320) / (sw / 2)) ** 2 + ((y + 0.5 - 200) / (sh / 2)) ** 2 < 1, 'text rect stays in shape');
+  });
+}
+
 // Catches rectangular fitting, or drawing an outline without including it in the mask fit.
 test('bubble text stays inside its shape', async () => {
   const r = bubble('BALANCED LINES STAY INSIDE THIS ELLIPTICAL BUBBLE'); r.vision!.outline = [80, 0, 0];
@@ -114,11 +163,20 @@ test('a dark bubble gets light text', async () => {
 test('dialogue fills the bubble', async () => {
   const { report } = await draw([bubble('HI')]);
   assert.equal(report[0].outcome, 'fit');
-  assert.ok(report[0].size! > 40 && report[0].size! <= 60, `size ${report[0].size}`);
+  // The 80×40 block caps its source estimate at 20px, hence a 30px growth cap.
+  assert.ok(report[0].size! > 20 && report[0].size! <= 30, `size ${report[0].size}`);
 });
+
+function largeSourceColumn(r: renderer.Region) {
+  // A real 80px-wide ink column, with a block short side of 160px, still exercises an 80px start.
+  r.vision!.blocks = [[240, 100, 400, 280]];
+  r.vision!.ink = mask((x, y) => within(x, y, [280, 100, 360, 280]));
+  r.source = '字字';
+}
 
 test('a bubble that shrinks is reported as scaled and stays above half its start', async () => {
   const r = bubble('HELLO THERE', [270, 150, 370, 230]);
+  largeSourceColumn(r);
   r.vision!.shape = mask((x, y) => ((x - 320) / 110) ** 2 + ((y - 200) / 75) ** 2 < 1);
   const { report } = await draw([r]);
   assert.equal(report[0].outcome, 'scaled');
@@ -126,16 +184,52 @@ test('a bubble that shrinks is reported as scaled and stays above half its start
   assert.equal(report[0].paint, null);
 });
 
-test('a bubble that would need to shrink below half its start is boxed', async () => {
+// fix-b1c: bubbles shrink to the floor, not to half their start; a smaller size inside the shape beats a box.
+test('a bubble that needs to shrink below half its start scales to the floor instead of boxing', async () => {
   const r = bubble('HI', [270, 150, 370, 230]);
+  largeSourceColumn(r);
+  r.vision!.shape = mask((x, y) => ((x - 320) / 15) ** 2 + ((y - 200) / 12) ** 2 < 1);
+  const { report } = await draw([r]);
+  assert.equal(report[0].outcome, 'scaled');
+  assert.ok(report[0].size! >= renderer.sizeFloor(W, H));
+  assert.ok(report[0].size! < 40, `below half the 80px start: ${report[0].size}`);
+  assert.equal(report[0].paint, null);
+});
+
+test('a bubble with no room even at the floor is still boxed', async () => {
+  const r = bubble('HELLO THERE GENERAL KENOBI', [270, 150, 370, 230]);
+  largeSourceColumn(r);
   r.vision!.shape = mask((x, y) => ((x - 320) / 15) ** 2 + ((y - 200) / 12) ** 2 < 1);
   const { report } = await draw([r]);
   assert.equal(report[0].outcome, 'boxed');
   assert.ok(report[0].size! >= renderer.sizeFloor(W, H));
 });
 
+// fix-b1c: the 6% inner margin refused bubbles that fit their shape; a 2px margin (TIGHT_MARGIN) is the fallback.
+test('a bubble the 6% margin refuses at the floor fits with the tight margin', async () => {
+  const shape: Box = [220, 100, 420, 300];
+  const floor = renderer.sizeFloor(W, H);
+  const font = letteringFamilies('dialogue', 'en', FONT_DIR).map((f) => JSON.stringify(f)).join(', ');
+  // 6% of the 200px short side is 12px: the old eroded room is 176×176. Take the shortest text it cannot hold at the floor.
+  let words = 1;
+  while (layout(Array(words).fill('word').join(' '), { kind: 'rect', box: [232, 112, 408, 288] },
+    { font, start: floor, max: floor, floor, cjk: false, outline: 0 }).fits) words++;
+  const text = Array(words).fill('word').join(' ');
+  const r = bubble(text, [300, 190, 340, 200]);
+  r.source = 'ab'; r.vision!.ink = mask(() => false);
+  r.vision!.shape = mask((x, y) => within(x, y, shape));
+  const { report } = await draw([r]);
+  assert.notEqual(report[0].outcome, 'boxed');
+  assert.ok(report[0].size! >= floor);
+  assert.deepEqual(report[0].room, [200 - 2 * TIGHT_MARGIN, 200 - 2 * TIGHT_MARGIN]);
+  const b = report[0].textRect!;
+  assert.ok(b[0] >= shape[0] + TIGHT_MARGIN && b[1] >= shape[1] + TIGHT_MARGIN
+    && b[2] <= shape[2] - TIGHT_MARGIN && b[3] <= shape[3] - TIGHT_MARGIN, `text rect ${b} keeps the tight margin`);
+});
+
 test('small and vertical source blocks set the dialogue growth cap', async () => {
-  for (const [box, cap] of [[[300, 180, 340, 188], 12], [[300, 120, 320, 260], 30]] as [Box, number][]) {
+  // Both blocks' half-short-side caps fall below the 12px floor; growth is capped at 1.5×floor.
+  for (const [box, cap] of [[[300, 180, 340, 188], 18], [[300, 120, 320, 260], 18]] as [Box, number][]) {
     const { report } = await draw([bubble('HI', box)]);
     assert.equal(report[0].outcome, 'fit');
     assert.equal(report[0].size, cap);
@@ -160,6 +254,7 @@ test('source fill needs a luminance gap of at least sixty', async () => {
 
 test('captions avoid the bubble lettering beyond its source box', async () => {
   const r = bubble('WWWWWWWWW', [270, 100, 370, 180]);
+  largeSourceColumn(r);
   const caption: renderer.Region = { box: [530, 160, 550, 240], text: 'WWWWWWWWW', source: 'caption', letter: 20,
     vision: { id: 'caption', cls: 'caption', ink: mask(() => false), blocks: [[530, 160, 550, 240]],
       fill: [0, 0, 0], outline: null, tilt: 0 } };

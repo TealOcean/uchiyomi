@@ -231,6 +231,49 @@ test('sourceSize and isVertical', () => {
   assert.equal(letter.isVertical([[0, 0, 20, 30]]), true);
 });
 
+// Rejects using the whole region's short side, and confusing character gaps with line gaps.
+function sourceInk(w: number, h: number, glyphs: [number, number, number, number][]) {
+  const inside = new Uint8Array(w * h);
+  for (const [l, t, r, b] of glyphs) for (let y = t; y < b; y++) inside.fill(1, y * w + l, y * w + r);
+  return { inside, W: w, H: h };
+}
+for (const columns of [2, 3]) {
+  test(`source lettering estimates ${columns} vertical columns in one block`, () => {
+    const glyphs: [number, number, number, number][] = [];
+    for (let col = 0; col < columns; col++) for (let row = 0; row < 9; row++)
+      glyphs.push([8 + col * 40, 8 + row * 16, 22 + col * 40, 22 + row * 16]);
+    assert.deepEqual(letter.sourceLettering([[0, 0, 126, 158]], 9 * columns, 12, sourceInk(126, 158, glyphs)),
+      { size: 14, vertical: true });
+  });
+}
+for (const lines of [1, 3]) {
+  test(`source lettering estimates ${lines} horizontal lines in one block`, () => {
+    const glyphs: [number, number, number, number][] = [];
+    for (let row = 0; row < lines; row++) for (let col = 0; col < 8; col++)
+      glyphs.push([8 + col * 16, 8 + row * 30, 22 + col * 16, 22 + row * 30]);
+    assert.deepEqual(letter.sourceLettering([[0, 0, 150, 100]], 8 * lines, 12, sourceInk(150, 100, glyphs)),
+      { size: 14, vertical: false });
+  });
+}
+test('source lettering falls back to area per character without clear ink and respects floor and short-side cap', () => {
+  const blocks: [number, number, number, number][] = [[0, 0, 126, 158]];
+  const fallback = letter.sourceLettering(blocks, 18, 12);
+  assert.ok(Math.abs(fallback.size - 14.965460) < 0.001);
+  assert.equal(fallback.vertical, true);
+  assert.deepEqual(letter.sourceLettering(blocks, 18, 12, sourceInk(126, 158, [])), fallback);
+  assert.deepEqual(letter.sourceLettering([[0, 0, 100, 20]], 1, 12), { size: 12, vertical: false });
+  assert.deepEqual(letter.sourceLettering([[0, 0, 100, 20]], 1, 8), { size: 10, vertical: false });
+  assert.deepEqual(letter.sourceLettering([[0, 0, 100, 20]], 1000, 8), { size: 8, vertical: false });
+  assert.deepEqual(letter.sourceLettering([], 0, 12), { size: 12, vertical: false });
+});
+
+test('source lettering crops projections to each block and takes the median column width', () => {
+  const glyphs: [number, number, number, number][] = [[10, 10, 24, 130], [50, 10, 70, 130], [90, 10, 116, 130],
+    [0, 140, 150, 150]]; // unrelated ink outside all blocks
+  assert.deepEqual(letter.sourceLettering([[8, 8, 38, 132], [45, 8, 87, 132], [88, 8, 144, 132]], 24, 12,
+    sourceInk(150, 150, glyphs)), { size: 20, vertical: true });
+});
+
 test('freeArea widens about the centre in steps, stopping at fits, obstacles and page edges', () => {
   const base: letter.Area = { kind: 'rect', box: [80, 30, 100, 130] };
   const areas = [...letter.freeArea(base, true, [[150, 20, 180, 140]], 200, 160, () => false, 10)];

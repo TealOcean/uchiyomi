@@ -7,8 +7,8 @@ import {
 } from './render';
 import type { Patch, Rle } from './vision';
 import {
-  areaBounds, canvasFor, captionBox, captionStyle, drawLettering, freeArea, intersects, isVertical, layout, rotatedBounds,
-  sourceSize, PIXEL_BUDGET, type Area, type Laid, type LayoutOpts, type Style, type Measurements,
+  areaBounds, canvasFor, captionBox, captionStyle, drawLettering, freeArea, intersects, layout, rotatedBounds,
+  sourceLettering, PIXEL_BUDGET, type Area, type Laid, type LayoutOpts, type Style, type Measurements,
 } from './letter';
 import { letteringFamilies } from './fonts';
 
@@ -17,6 +17,17 @@ import { letteringFamilies } from './fonts';
 
 /** Pixels a bubble's text-block boxes are widened by before they are erased (see renderVisionPage). */
 export const BLOCK_PAD = 3;
+/** Largest fraction of a bubble's whole text rect allowed outside its raw shape (the benchmark mark is 2%). */
+const RECT_OUTSIDE = 0.01;
+/** Fraction of `rect` (page px) outside `shape`. */
+function rectOutside(rect: Region['box'], shape: Uint8Array, W: number, H: number): number {
+  const x0 = Math.floor(rect[0]), y0 = Math.floor(rect[1]), x1 = Math.ceil(rect[2]), y1 = Math.ceil(rect[3]);
+  let out = 0;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (x < 0 || y < 0 || x >= W || y >= H || !shape[y * W + x]) out++;
+  return out / Math.max(1, (x1 - x0) * (y1 - y0));
+}
+/** A bubble's fallback inner margin in px, used only when its 6% margin cannot hold the text (fix-b1c). */
+export const TIGHT_MARGIN = 2;
 
 const lum = (r: number, g: number, b: number) => 0.299 * r + 0.587 * g + 0.114 * b;
 
@@ -41,8 +52,9 @@ function histMedian(h: Uint32Array, n: number): number {
   return 255;
 }
 
-/** Square erosion keeps text away from every edge and hole, by 6% of the shorter dimension (at least 2px). */
-function maskOf(shape: Uint8Array, W: number, H: number): Mask | null {
+/** Square erosion keeps text away from every edge and hole, by 6% of the shorter dimension (at least 2px), or by
+ * `fixed` px when given. */
+function maskOf(shape: Uint8Array, W: number, H: number, fixed?: number): Mask | null {
   let x0 = W, y0 = H, x1 = -1, y1 = -1;
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     if (!shape[y * W + x]) continue;
@@ -50,7 +62,7 @@ function maskOf(shape: Uint8Array, W: number, H: number): Mask | null {
   }
   if (x1 < 0) return null;
   const w = x1 - x0 + 1, h = y1 - y0 + 1;
-  const margin = Math.max(2, Math.round(Math.min(w, h) * 0.06));
+  const margin = fixed ?? Math.max(2, Math.round(Math.min(w, h) * 0.06));
   const stride = w + 1, sums = new Uint32Array(stride * (h + 1));
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++)
     sums[(y + 1) * stride + x + 1] = (shape[(y0 + y) * W + x0 + x] ? 1 : 0)
@@ -144,9 +156,10 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     const bg = (n ? hist.map((h) => histMedian(h, n)) : shape ? [255, 255, 255]
       : backgroundOf({ data: page, W, H }, normalizeBox(r.box, W, H)).rgb) as [number, number, number];
     const dark = lum(bg[0], bg[1], bg[2]) < 110;
-    const source = sourceSize(v.blocks, isVertical(v.blocks)), start = Math.max(floor, source);
+    const { size: start } = sourceLettering(v.blocks, Array.from(r.source.replace(/\s/gu, '')).length, floor,
+      ink ? { inside: ink, W, H } : null);
     const outlineWidth = (size: number) => v.outline ? Math.max(2, Math.round(0.12 * size)) : 0;
-    const opts: LayoutOpts = { measurements, font: dialogue, start, max: Math.max(floor, 1.5 * source), floor, cjk, outline: outlineWidth };
+    const opts: LayoutOpts = { measurements, font: dialogue, start, max: 1.5 * start, floor, cjk, outline: outlineWidth };
     const entry = entryFor(r, text, dark);
     if (!shape) { boxes.push({ r, text, bg, dark, opts, font: dialogue, entry }); continue; }
     // The ink mask can miss lettering the helper read: a whole column, when a sound-effect box elsewhere on the page clips
@@ -159,13 +172,26 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
       const x1 = Math.min(W, Math.ceil(b[2]) + BLOCK_PAD), y1 = Math.min(H, Math.ceil(b[3]) + BLOCK_PAD);
       for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (shape[y * W + x]) erase(y * W + x);
     }
-    const laid = mask ? layout(text, { kind: 'mask', ...mask }, opts) : null;
-    if (mask) entry.mask = { bounds: mask.bounds,
-      centroidInside: !!mask.inside[(Math.round(mask.cy) - mask.y0) * mask.w + Math.round(mask.cx) - mask.x0] };
-    if (!mask || !laid?.fits) { boxes.push({ r, text, bg, dark, opts, font: dialogue, entry }); continue; }
+    // Bubbles shrink to the floor (not start/2): a smaller size inside the shape beats a box. When the 6% margin refuses
+    // the source size, a tight mask (TIGHT_MARGIN px, plus each line's outline and antialias padding) is tried too, and
+    // the larger fitting size wins (the 6% margin on a tie). It is tried whenever the 6% margin stops below the growth cap.
+    // Each line's rect fits the mask; the whole text rect (longest line by all lines) must also stay within the raw
+    // shape, to RECT_OUTSIDE of its area, or the candidate is refused (errs toward boxing).
+    const inShape = (l: Laid) => l.fits && rectOutside(l.rect, shape, W, H) <= RECT_OUTSIDE;
+    let laid = mask ? layout(text, { kind: 'mask', ...mask }, { ...opts, shrinkToFloor: true }) : null;
+    let used = mask;
+    if (laid && !inShape(laid)) laid = null;
+    if (mask && (!laid || laid.size < opts.max)) {
+      const tight = maskOf(shape, W, H, TIGHT_MARGIN);
+      const near = tight && layout(text, { kind: 'mask', ...tight }, { ...opts, shrinkToFloor: true });
+      if (near && inShape(near) && (!laid || near.size > laid.size)) { laid = near; used = tight; }
+    }
+    if (used) entry.mask = { bounds: used.bounds,
+      centroidInside: !!used.inside[(Math.round(used.cy) - used.y0) * used.w + Math.round(used.cx) - used.x0] };
+    if (!used || !laid?.fits) { boxes.push({ r, text, bg, dark, opts, font: dialogue, entry }); continue; }
     // Keep the helper's colour only with a luminance gap of at least 60/255.
     const fill: Style['fill'] = v.fill && Math.abs(lum(...v.fill) - lum(...bg)) >= 60 ? v.fill : dark ? [255, 255, 255] : [0, 0, 0];
-    Object.assign(entry, { outcome: laid.size < start ? 'scaled' : 'fit', room: [mask.bounds[2] - mask.bounds[0], mask.bounds[3] - mask.bounds[1]],
+    Object.assign(entry, { outcome: laid.size < start ? 'scaled' : 'fit', room: [used.bounds[2] - used.bounds[0], used.bounds[3] - used.bounds[1]],
       size: laid.size, glyphPx: laid.size, textRect: laid.rect, wrap: cjk ? 'char' : 'word' });
     bubbles.push({ laid, style: { fill, outline: v.outline ?? null, outlineWidth: outlineWidth(laid.size) }, entry });
   }
@@ -195,8 +221,10 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
       luminance[Math.round(lum(page[k], page[k + 1], page[k + 2]))]++; n++;
     }
     const dark = histMedian(luminance, n) < 110;
-    const vertical = isVertical(v.blocks), start = Math.max(floor, sourceSize(v.blocks, vertical));
-    const opts: LayoutOpts = { measurements, font: faces, start, max: 1.5 * start, floor, cjk, shrinkToFloor: true, tilt: v.tilt,
+    const ink = decodeRle(v.ink, W, H);
+    const { vertical, size: start } = sourceLettering(v.blocks, Array.from(r.source.replace(/\s/gu, '')).length, floor,
+      ink ? { inside: ink, W, H } : null);
+    const opts: LayoutOpts = { measurements, font: faces, start, max: 1.5 * start, floor, cjk, tilt: v.tilt,
       outline: (size) => captionStyle(v.fill, v.outline, size, dark).outlineWidth };
     const entry = entryFor(r, text, dark);
     const obstacles = [...regions.filter((other) => other !== r).map((other) => normalizeBox(other.box, W, H)), ...drawn];

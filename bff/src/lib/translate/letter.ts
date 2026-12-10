@@ -431,6 +431,64 @@ export function isVertical(blocks: [number, number, number, number][]): boolean 
   return blocks.length > 0 && sourceSize(blocks, false) >= 1.5 * sourceSize(blocks, true);
 }
 
+/** Helper blocks enclose whole regions, not individual lines/columns. Prefer ink bands to block dimensions. */
+export function sourceLettering(blocks: [number, number, number, number][], characters: number, floor: number,
+  ink?: { inside: Uint8Array; W: number; H: number } | null): { size: number; vertical: boolean } {
+  const valid = blocks.filter(([l, t, r, b]) => r > l && b > t);
+  if (!valid.length) return { size: floor, vertical: false };
+  const area = valid.reduce((sum, [l, t, r, b]) => sum + (r - l) * (b - t), 0);
+  // 0.45 calibrates a 126×158 / 18-character, two-column region to ~15px (the synthetic ink's column width).
+  const fallback = 0.45 * Math.sqrt(area / Math.max(1, characters));
+  const cap = median(valid.map(([l, t, r, b]) => Math.min(r - l, b - t))) / 2;
+  const clamp = (size: number) => Math.max(floor, Math.min(cap, size));
+  const widths: number[] = [], heights: number[] = [], verticalScores: number[] = [], horizontalScores: number[] = [];
+  if (ink) for (const block of valid) {
+    const l = Math.max(0, Math.floor(block[0])), t = Math.max(0, Math.floor(block[1]));
+    const r = Math.min(ink.W, Math.ceil(block[2])), b = Math.min(ink.H, Math.ceil(block[3]));
+    if (r <= l || b <= t) continue;
+    const w = r - l, h = b - t, xs = new Uint32Array(w), ys = new Uint32Array(h);
+    const top = new Int32Array(w).fill(h), bottom = new Int32Array(w);
+    const left = new Int32Array(h).fill(w), right = new Int32Array(h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (ink.inside[(t + y) * ink.W + l + x]) {
+      xs[x]++; ys[y]++;
+      top[x] = Math.min(top[x], y); bottom[x] = Math.max(bottom[x], y + 1);
+      left[y] = Math.min(left[y], x); right[y] = Math.max(right[y], x + 1);
+    }
+    const bands = (projection: Uint32Array, low: Int32Array, high: Int32Array) => {
+      let peak = 0;
+      for (const count of projection) peak = Math.max(peak, count);
+      if (!peak) return [];
+      const threshold = Math.max(1, peak * 0.15), gap = Math.max(1, Math.round(clamp(fallback) * 0.12));
+      const result: { size: number; aspect: number }[] = [];
+      for (let i = 0; i < projection.length;) {
+        if (projection[i] < threshold) { i++; continue; }
+        const start = i; let end = i + 1, lo = low[i], hi = high[i];
+        for (i++; i < projection.length && i - end <= gap; i++) if (projection[i] >= threshold) {
+          end = i + 1; lo = Math.min(lo, low[i]); hi = Math.max(hi, high[i]);
+        }
+        result.push({ size: end - start, aspect: (hi - lo) / (end - start) });
+      }
+      return result;
+    };
+    const columns = bands(xs, top, bottom), lines = bands(ys, left, right);
+    const columnScore = median(columns.map((run) => run.aspect)), lineScore = median(lines.map((run) => run.aspect));
+    // A grid has projections in both directions: its longer bands identify the reading direction.
+    if (columnScore >= 2 && columnScore > lineScore) {
+      widths.push(...columns.filter((run) => run.aspect >= 2).map((run) => run.size)); verticalScores.push(columnScore);
+    } else if (lineScore >= 2 && lineScore > columnScore) {
+      heights.push(...lines.filter((run) => run.aspect >= 2).map((run) => run.size)); horizontalScores.push(lineScore);
+    }
+  }
+  if (widths.length || heights.length) {
+    const vertical = median(verticalScores) > median(horizontalScores);
+    return { size: clamp(median(vertical ? widths : heights)), vertical };
+  }
+  const size = clamp(fallback);
+  // Compare character capacity at the estimate; near-square blocks with equal capacity stay horizontal.
+  const vertical = median(valid.map(([l, t, r, b]) => Math.floor((b - t) / size) - Math.floor((r - l) / size))) > 0;
+  return { size, vertical };
+}
+
 export const intersects = (a: Laid['rect'], b: Laid['rect']): boolean => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
 export function areaBounds(area: Area): Laid['rect'] {
   return area.kind === 'rect' ? area.box : [area.x0, area.y0, area.x0 + area.w, area.y0 + area.h];
