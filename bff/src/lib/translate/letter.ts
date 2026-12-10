@@ -113,16 +113,24 @@ function fontInfo(data: Buffer): { family: string; has: (code: number) => boolea
   return { family, has: (code) => maps.some((has) => has(code)) };
 }
 
+/** Share declared-family coverage with runs(); an explicit alias is reserved for bundled faces. */
+export function registerCanvasFont(filename: string, alias?: string): string {
+  const info = fontInfo(readFileSync(filename));
+  if (!GlobalFonts.registerFromPath(filename, alias)) throw new Error('Could not register font');
+  const family = alias ?? info.family;
+  fontCoverage.set(family, info.has);
+  coverage.clear(); missingInk.clear(); available.clear();
+  return family;
+}
+
 export function registerCanvasFonts(fontDir: string): void {
   const dir = path.resolve(fontDir);
   if (directories.has(dir)) return;
-  // Bangers is the design's display face; render.ts's OCR font list stays unchanged.
+  // Keep the display fixture available; render.ts's OCR font list stays unchanged.
   for (const file of new Set([...Object.values(FONTS).map(([file]) => file), 'Bangers-Regular.ttf'])) {
     const filename = path.join(dir, file);
     if (!existsSync(filename)) continue;
-    const info = fontInfo(readFileSync(filename));
-    if (!GlobalFonts.registerFromPath(filename)) throw new Error(`Could not register font ${file}`);
-    fontCoverage.set(info.family, info.has);
+    registerCanvasFont(filename);
   }
   directories.add(dir);
   coverage.clear(); missingInk.clear(); available.clear();

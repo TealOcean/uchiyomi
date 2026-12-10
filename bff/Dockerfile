@@ -23,6 +23,7 @@ COPY package.json package-lock.json* ./
 RUN if [ -f package-lock.json ]; then npm ci --omit=dev --no-audit --no-fund; \
     else npm install --omit=dev --no-audit --no-fund; fi
 COPY --from=build /app/dist ./dist
+COPY fonts/ ./fonts/
 # The API reference the server serves at /api/docs. Next to dist/, where lib/apiDocs.ts resolves it.
 COPY openapi.yaml ./openapi.yaml
 # postgresql18-client supplies pg_dump/pg_restore for the built-in backup task (it reaches the DB over the

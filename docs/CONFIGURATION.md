@@ -754,6 +754,8 @@ stop after 10 minutes without a page.
 | `TRANSLATE_DIR` | `<CONFIG_DIR>/translate` | Where the engine is downloaded to. |
 | `TRANSLATE_THREADS` | half the CPUs | CPU threads the model uses. The OCR uses at most 4. |
 | `TRANSLATE_MODEL` | by memory | `large` or `small`, to pick the model yourself. |
+| `TRANSLATE_FONT_DIALOGUE` | Takezo Condensed | Absolute path to a TTF or OTF for helper-page dialogue; read once. An unreadable or invalid font warns once and uses the default. Arabic and CJK targets use their script font. |
+| `TRANSLATE_FONT_CAPTION` | Takezo Condensed | Absolute path to a TTF or OTF for helper-page captions; read once. An unreadable or invalid font warns once and uses the default. Arabic and CJK targets use their script font. |
 | `TRANSLATE_ENGINE_URL` | none | Translate with a llama.cpp server you already run (a machine with a graphics card, say) instead of downloading a model. Download then fetches only the engine pack, for the OCR and the fonts. |
 | `TRANSLATE_ENGINE_VISION` | `false` | With `TRANSLATE_ENGINE_URL`, show the server the page when the OCR looks unreliable, only for a model that takes images (such as a vision model behind an OpenAI-compatible API); a refused image falls back to text only. |
 
