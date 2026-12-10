@@ -90,6 +90,30 @@ If the package doesn't load, stop and report.
 The same check draws caption samples in three OFL candidate display fonts on synthetic outlined captions. The builder
 picks one and adds it to the font pack, with its licence. Comic Neue Bold stays for dialogue.
 
+### Engine check result (2026-12-09)
+
+Run in `node:26-alpine3.25` (`node@sha256:86e5f875…`) on arm64 natively and on x64 emulated.
+
+- **It works:** `@napi-rs/canvas` 1.2.1 loads on both, and installs at 27–31 MB. Output is pixel-identical on both.
+- **Kerning:** applied (`AV` measures 103.5 px at 100 px, against 109 for the letters apart).
+- **Arabic shaping:** works (84 px joined, against 109 for the letters apart).
+- **Speed:** 44 ms a page (arm64), or 62 ms (x64 emulated), for 8 outlined, tilted lines.
+
+Two findings shape the design:
+
+1. **A fresh canvas's native memory is never released,** even after a forced GC. 150 fresh 1414×2000 canvases grow
+   the process by about 11 MB a page, to 1.7 GB. One reused canvas stays flat. So the renderer draws on **pooled
+   canvases**: one per page size, reused, cleared before each page. It never creates a canvas per page or per region.
+   A test asserts that drawing many pages doesn't grow RSS beyond a bound.
+2. **A CSS family list does not fall back per glyph.** `"Comic Neue", "Noto Sans"` draws a missing glyph exactly as
+   `"Comic Neue"` alone does. So the renderer splits text into runs by which registered font covers each character:
+   the primary font, then the pack's Noto fallbacks in order. It measures and draws each run with its own font.
+
+**Display font: Bangers (OFL),** for captions on art. It is condensed, which helps widened vertical captions fit, and
+it reads as caption lettering. Comic Neue Bold stays for dialogue. The comparison against Luckiest Guy and Patrick
+Hand was drawn from synthetic samples. Bangers and its OFL licence are added to the font pack and to the test
+fixtures.
+
 ### `letter.ts` (new)
 
 - **`layout(text, font, area, opts)`:** returns `{ size, lines, width, height, fits }`, using koharu's rules as listed

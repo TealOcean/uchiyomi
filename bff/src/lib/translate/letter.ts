@@ -1,0 +1,372 @@
+import path from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createCanvas, GlobalFonts, type Canvas, type SKRSContext2D } from '@napi-rs/canvas';
+import { FONTS } from './render';
+
+export type Area = { kind: 'rect'; box: [number, number, number, number] }
+  | { kind: 'mask'; x0: number; y0: number; w: number; h: number; inside: Uint8Array };
+export interface LayoutOpts { font: string; start: number; floor: number; max: number; cjk: boolean; outline: number }
+export interface Laid {
+  size: number; lines: string[]; lineHeight: number; width: number; height: number;
+  fits: boolean; hyphenated: boolean; rect: [number, number, number, number];
+}
+export interface Style { fill: [number, number, number]; outline: [number, number, number] | null; outlineWidth: number }
+
+const PIXEL_BUDGET = 64 * 1024 * 1024;
+const pool: Canvas[] = [];
+export class CanvasTooLarge extends Error {
+  constructor() { super('Canvas exceeds the 64 MiB pixel budget'); this.name = 'CanvasTooLarge'; }
+}
+
+/** Borrowed until the next call: finish drawing/exporting before asking for another canvas. */
+export function canvasFor(w: number, h: number): Canvas {
+  if (!Number.isSafeInteger(w) || !Number.isSafeInteger(h) || w <= 0 || h <= 0) throw new RangeError('Invalid canvas dimensions');
+  if (w * h * 4 > PIXEL_BUDGET) throw new CanvasTooLarge();
+  let canvas = pool.find((c) => c.width === w && c.height === h);
+  if (!canvas) {
+    const used = pool.reduce((n, c) => n + c.width * c.height * 4, 0);
+    if (pool.length < 2 && used + w * h * 4 <= PIXEL_BUDGET) canvas = createCanvas(w, h);
+    else {
+      canvas = pool[0];
+      // Zero-sized idle slots retain the object, without pixels, even for a full-budget request.
+      for (const other of pool) if (other !== canvas && other.width * other.height * 4 + w * h * 4 > PIXEL_BUDGET) {
+        other.width = 0; other.height = 0;
+      }
+      // Shrink first: no intermediate old-height/new-width surface can exceed the budget.
+      canvas.width = 0; canvas.height = h; canvas.width = w;
+    }
+  }
+  const at = pool.indexOf(canvas);
+  if (at >= 0) pool.splice(at, 1);
+  pool.push(canvas);
+  // reset clears pixels, transforms, clips, saved state and paint settings, unlike clearRect.
+  canvas.getContext('2d').reset();
+  return canvas;
+}
+
+// Measuring and coverage share one small surface, never a page/region-sized allocation.
+const measuring = createCanvas(256, 192);
+const measureCtx = measuring.getContext('2d');
+const directories = new Set<string>();
+const coverage = new Map<string, Map<string, boolean>>();
+const missingInk = new Map<string, string>();
+const fontCoverage = new Map<string, (code: number) => boolean>();
+const available = new Map<string, boolean>();
+
+/** Read the pack's Unicode cmap so native installed-font fallback cannot masquerade as coverage. */
+function fontInfo(data: Buffer): { family: string; has: (code: number) => boolean } {
+  const tables = new Map<string, number>();
+  for (let i = 0; i < data.readUInt16BE(4); i++) {
+    const at = 12 + i * 16;
+    tables.set(data.toString('ascii', at, at + 4), data.readUInt32BE(at + 8));
+  }
+  const name = tables.get('name')!, cmap = tables.get('cmap')!;
+  let family = '', rank = -1;
+  for (let i = 0; i < data.readUInt16BE(name + 2); i++) {
+    const at = name + 6 + i * 12, platform = data.readUInt16BE(at), id = data.readUInt16BE(at + 6);
+    if (id !== 1 && id !== 16) continue;
+    const unicode = platform === 0 || platform === 3;
+    const score = (id === 16 ? 10 : 0) + (unicode ? 2 : 0) + (data.readUInt16BE(at + 4) === 0x409 ? 1 : 0);
+    if (score <= rank) continue;
+    const start = name + data.readUInt16BE(name + 4) + data.readUInt16BE(at + 10);
+    const bytes = Buffer.from(data.subarray(start, start + data.readUInt16BE(at + 8)));
+    family = unicode ? bytes.swap16().toString('utf16le') : bytes.toString('latin1'); rank = score;
+  }
+  if (!family) throw new Error('Font has no family name');
+  const maps: ((code: number) => boolean)[] = [];
+  for (let i = 0; i < data.readUInt16BE(cmap + 2); i++) {
+    const record = cmap + 4 + i * 8, platform = data.readUInt16BE(record), encoding = data.readUInt16BE(record + 2);
+    if (platform !== 0 && !(platform === 3 && (encoding === 1 || encoding === 10))) continue;
+    const table = cmap + data.readUInt32BE(record + 4), format = data.readUInt16BE(table);
+    if (format === 12) {
+      const count = data.readUInt32BE(table + 12);
+      maps.push((code) => {
+        let low = 0, high = count - 1;
+        while (low <= high) {
+          const mid = (low + high) >>> 1, at = table + 16 + mid * 12;
+          const start = data.readUInt32BE(at), end = data.readUInt32BE(at + 4);
+          if (code < start) high = mid - 1;
+          else if (code > end) low = mid + 1;
+          else return data.readUInt32BE(at + 8) + code - start !== 0;
+        }
+        return false;
+      });
+    } else if (format === 4) {
+      const count = data.readUInt16BE(table + 6) / 2, ends = table + 14, starts = ends + count * 2 + 2;
+      const deltas = starts + count * 2, offsets = deltas + count * 2;
+      maps.push((code) => {
+        if (code > 0xffff) return false;
+        for (let i = 0; i < count; i++) {
+          if (code > data.readUInt16BE(ends + i * 2)) continue;
+          if (code < data.readUInt16BE(starts + i * 2)) return false;
+          const delta = data.readInt16BE(deltas + i * 2), offset = data.readUInt16BE(offsets + i * 2);
+          if (!offset) return ((code + delta) & 0xffff) !== 0;
+          const glyph = data.readUInt16BE(offsets + i * 2 + offset + (code - data.readUInt16BE(starts + i * 2)) * 2);
+          return glyph !== 0 && ((glyph + delta) & 0xffff) !== 0;
+        }
+        return false;
+      });
+    }
+  }
+  if (!maps.length) throw new Error(`Font ${family} has no supported Unicode cmap`);
+  return { family, has: (code) => maps.some((has) => has(code)) };
+}
+
+export function registerCanvasFonts(fontDir: string): void {
+  const dir = path.resolve(fontDir);
+  if (directories.has(dir)) return;
+  // Bangers is the design's display face; render.ts's OCR font list stays unchanged.
+  for (const file of new Set([...Object.values(FONTS).map(([file]) => file), 'Bangers-Regular.ttf'])) {
+    const filename = path.join(dir, file);
+    if (!existsSync(filename)) continue;
+    const info = fontInfo(readFileSync(filename));
+    if (!GlobalFonts.registerFromPath(filename)) throw new Error(`Could not register font ${file}`);
+    fontCoverage.set(info.family, info.has);
+  }
+  directories.add(dir);
+  coverage.clear(); missingInk.clear(); available.clear();
+}
+
+const cssFamily = (family: string) => JSON.stringify(family);
+function families(font: string): string[] {
+  return (font.match(/"[^"]*"|'[^']*'|[^,]+/g) ?? []).map((s) => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
+}
+function signature(char: string, family: string): string {
+  measureCtx.reset(); measureCtx.font = `96px ${cssFamily(family)}`;
+  const m = measureCtx.measureText(char);
+  measureCtx.fillText(char, 24, 130);
+  const hash = createHash('sha256').update(measureCtx.getImageData(0, 0, 256, 192).data).digest('hex');
+  return `${m.width}:${m.actualBoundingBoxLeft}:${m.actualBoundingBoxRight}:${hash}`;
+}
+function covers(char: string, family: string): boolean {
+  let registered = available.get(family);
+  if (registered === undefined) { registered = GlobalFonts.has(family); available.set(family, registered); }
+  if (!registered) return false;
+  if (/^\s$/u.test(char)) return true;
+  if (fontCoverage.get(family)?.(char.codePointAt(0)!) === false) return false;
+  let cache = coverage.get(family);
+  if (!cache) { cache = new Map(); coverage.set(family, cache); }
+  let result = cache.get(char);
+  if (result === undefined) {
+    let missing = missingInk.get(family);
+    if (!missing) { missing = signature('\u{10ffff}', family); missingInk.set(family, missing); }
+    result = signature(char, family) !== missing;
+    if (cache.size >= 4096) cache.clear();
+    cache.set(char, result);
+  }
+  return result;
+}
+
+/** Keep contiguous characters in a face together, preserving kerning and script shaping. */
+export function runs(text: string, families: string[]): { text: string; family: string }[] {
+  const result: { text: string; family: string }[] = [];
+  for (const char of text) {
+    // An uncovered character goes to the final fallback; its native .notdef/system fallback is explicit.
+    const family = families.find((f) => covers(char, f)) ?? families.at(-1) ?? 'sans-serif';
+    const last = result.at(-1);
+    if (last?.family === family) last.text += char;
+    else result.push({ text: char, family });
+  }
+  return result;
+}
+
+interface Metrics { left: number; right: number; ascent: number; descent: number; width: number }
+function metrics(text: string, size: number, faces: string[]): Metrics {
+  let advance = 0, left = Infinity, right = -Infinity, ascent = 0, descent = 0;
+  for (const run of runs(text, faces)) {
+    measureCtx.font = `${size}px ${cssFamily(run.family)}`;
+    const m = measureCtx.measureText(run.text);
+    left = Math.min(left, advance - m.actualBoundingBoxLeft);
+    right = Math.max(right, advance + m.actualBoundingBoxRight);
+    ascent = Math.max(ascent, m.actualBoundingBoxAscent); descent = Math.max(descent, m.actualBoundingBoxDescent);
+    advance += m.width;
+  }
+  if (!Number.isFinite(left)) left = right = 0;
+  return { left, right, ascent, descent, width: right - left };
+}
+
+interface Token { text: string; breakAfter?: boolean }
+/** Exact minimax partition, then maximise its shortest line (minimise the spread). */
+function balanced(tokens: Token[], count: number, separator: string, measure: (s: string) => number): string[] | null {
+  const n = tokens.length;
+  const strings: string[][] = Array.from({ length: n }, () => []);
+  const widths: number[][] = Array.from({ length: n }, () => []);
+  for (let a = 0; a < n; a++) for (let b = a; b < n; b++) {
+    if (b > a && tokens[b - 1].breakAfter) break;
+    const s = tokens.slice(a, b + 1).map((t) => t.text).join(separator);
+    strings[a][b + 1] = s; widths[a][b + 1] = measure(s);
+  }
+  const longest = Array.from({ length: count + 1 }, () => Array(n + 1).fill(Infinity) as number[]);
+  longest[0][0] = 0;
+  for (let k = 1; k <= count; k++) for (let end = k; end <= n; end++) for (let begin = k - 1; begin < end; begin++) {
+    const width = widths[begin][end];
+    if (width !== undefined) longest[k][end] = Math.min(longest[k][end], Math.max(longest[k - 1][begin], width));
+  }
+  const bound = longest[count][n];
+  if (!Number.isFinite(bound)) return null;
+  const shortest = Array.from({ length: count + 1 }, () => Array(n + 1).fill(-Infinity) as number[]);
+  const previous = Array.from({ length: count + 1 }, () => Array(n + 1).fill(-1) as number[]);
+  shortest[0][0] = Infinity;
+  for (let k = 1; k <= count; k++) for (let end = k; end <= n; end++) for (let begin = k - 1; begin < end; begin++) {
+    const width = widths[begin][end];
+    if (width === undefined || width > bound + 1e-6) continue;
+    const value = Math.min(shortest[k - 1][begin], width);
+    if (value > shortest[k][end]) { shortest[k][end] = value; previous[k][end] = begin; }
+  }
+  const lines: string[] = [];
+  for (let k = count, end = n; k > 0; k--) {
+    const begin = previous[k][end];
+    if (begin < 0) return null;
+    lines.unshift(strings[begin][end]); end = begin;
+  }
+  return lines;
+}
+
+interface Room { box: Laid['rect']; cx: number; cy: number; outside: (box: Laid['rect']) => number }
+function roomFor(area: Area): Room {
+  if (area.kind === 'rect') {
+    const [x0, y0, x1, y1] = area.box;
+    return { box: area.box, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, outside: ([l, t, r, b]) => {
+      const total = Math.max(0, r - l) * Math.max(0, b - t);
+      return total - Math.max(0, Math.min(r, x1) - Math.max(l, x0)) * Math.max(0, Math.min(b, y1) - Math.max(t, y0));
+    } };
+  }
+  const { x0, y0, w, h, inside } = area;
+  let sx = 0, sy = 0, count = 0;
+  // Per-row prefix counts detect holes as well as either edge of a row's inside span.
+  const rows = new Uint32Array((w + 1) * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const present = inside[y * w + x] ? 1 : 0;
+    rows[y * (w + 1) + x + 1] = rows[y * (w + 1) + x] + present;
+    if (present) { sx += x + 0.5; sy += y + 0.5; count++; }
+  }
+  return { box: [x0, y0, x0 + w, y0 + h], cx: x0 + (count ? sx / count : w / 2), cy: y0 + (count ? sy / count : h / 2),
+    outside: ([l, t, r, b]) => {
+      l = Math.floor(l - x0); r = Math.ceil(r - x0); t = Math.floor(t - y0); b = Math.ceil(b - y0);
+      let covered = 0;
+      const left = Math.max(0, Math.min(w, l)), right = Math.max(0, Math.min(w, r));
+      for (let y = Math.max(0, t); y < Math.min(h, b); y++) covered += rows[y * (w + 1) + right] - rows[y * (w + 1) + left];
+      return Math.max(0, r - l) * Math.max(0, b - t) - covered;
+    } };
+}
+
+interface Candidate { laid: Laid; overflow: number; cost: number }
+export function layout(text: string, area: Area, o: LayoutOpts): Laid {
+  const faces = families(o.font), room = roomFor(area);
+  const clean = text.trim().replace(/\s+/gu, ' ');
+  const floor = Math.max(o.floor, Math.ceil(o.start / 2));
+  const tokens: Token[] = (o.cjk ? [...clean] : clean.split(' ')).filter(Boolean).map((text) => ({ text }));
+  if (!tokens.length) return { size: Math.max(floor, o.max), lines: [], lineHeight: 0, width: 0, height: 0,
+    fits: true, hyphenated: false, rect: [room.cx, room.cy, room.cx, room.cy] };
+  const separator = o.cjk ? '' : ' ';
+  const attempt = (parts: Token[], hyphenated: boolean, minimum: number): Candidate | undefined => {
+    let fallback: Candidate | undefined;
+    // A non-integral max is a real cap; include the exact lower bound as the last trial.
+    const sizes: number[] = [];
+    for (let size = Math.max(floor, o.max); size >= minimum; size--) sizes.push(size);
+    if (sizes.at(-1) !== minimum) sizes.push(minimum);
+    for (const size of sizes) {
+      const outline = o.outline * size / o.start, padding = outline + 1;
+      const cache = new Map<string, Metrics>();
+      const measured = (s: string) => {
+        let m = cache.get(s);
+        if (!m) { m = metrics(s, size, faces); cache.set(s, m); }
+        return m;
+      };
+      const full = measured(clean);
+      const lineHeight = Math.ceil(Math.max(size * 1.2, full.ascent + full.descent + 2 * padding));
+      const counts = Math.min(parts.length, Math.max(1, 1 + Math.floor((room.box[3] - room.box[1]) / lineHeight)));
+      let winner: Candidate | undefined;
+      for (let count = 1; count <= counts; count++) {
+        const lines = balanced(parts, count, separator, (s) => measured(s).width);
+        if (!lines) continue;
+        const ms = lines.map(measured), widths = ms.map((m) => m.width + 2 * padding);
+        const cellHeight = Math.max(...ms.map((m) => m.ascent + m.descent)) + 2 * padding;
+        const width = Math.max(...widths), height = cellHeight + (count - 1) * lineHeight;
+        const [x0, y0, x1, y1] = room.box;
+        // When larger than the bounds, keep a centred overflowing block, rather than anchoring a corner.
+        const cx = width <= x1 - x0 ? Math.max(x0 + width / 2, Math.min(x1 - width / 2, room.cx)) : (x0 + x1) / 2;
+        const cy = height <= y1 - y0 ? Math.max(y0 + height / 2, Math.min(y1 - height / 2, room.cy)) : (y0 + y1) / 2;
+        const top = cy - height / 2;
+        let overflow = 0;
+        for (let i = 0; i < count; i++) {
+          const hh = (ms[i].ascent + ms[i].descent) / 2 + padding;
+          const yc = top + cellHeight / 2 + i * lineHeight;
+          overflow += room.outside([cx - widths[i] / 2, yc - hh, cx + widths[i] / 2, yc + hh]);
+        }
+        const cost = width + 0.5 * (width - Math.min(...widths));
+        const candidate: Candidate = { overflow, cost, laid: { size, lines, lineHeight, width, height,
+          fits: overflow <= 1e-6, hyphenated, rect: [cx - width / 2, top, cx + width / 2, top + height] } };
+        if (candidate.laid.fits && (!winner || cost < winner.cost)) winner = candidate;
+        if (size === floor && (!fallback || overflow < fallback.overflow || (overflow === fallback.overflow && cost < fallback.cost))) fallback = candidate;
+      }
+      if (winner) return winner;
+    }
+    return fallback;
+  };
+  const plain = attempt(tokens, false, floor)!;
+  if (o.cjk) return plain.laid;
+  const threshold = Math.max(floor, plain.laid.size * 1.1);
+  if (threshold > o.max) return plain.laid;
+  let best = plain;
+  // Only one word, at one vowel/consonant boundary, and both halves are at least three letters.
+  for (let word = 0; word < tokens.length; word++) {
+    const s = tokens[word].text;
+    if (!/^[a-z]+$/i.test(s)) continue;
+    for (let at = 3; at <= s.length - 3; at++) {
+      if (!/[aeiouy]/i.test(s[at - 1]) || !/[bcdfghjklmnpqrstvwxz]/i.test(s[at])) continue;
+      const parts = [...tokens.slice(0, word), { text: s.slice(0, at) + '-', breakAfter: true }, { text: s.slice(at) }, ...tokens.slice(word + 1)];
+      const candidate = attempt(parts, true, threshold);
+      if (candidate?.laid.fits && (candidate.laid.size > best.laid.size
+        || (candidate.laid.size === best.laid.size && candidate.cost < best.cost))) best = candidate;
+    }
+  }
+  return best.laid;
+}
+
+export function drawLettering(ctx: SKRSContext2D, laid: Laid, style: Style, font: string, tilt: number): void {
+  const [x0, y0, x1, y1] = laid.rect, faces = families(font);
+  ctx.save();
+  try {
+    ctx.translate((x0 + x1) / 2, (y0 + y1) / 2); ctx.rotate(tilt * Math.PI / 180);
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.lineJoin = 'round'; ctx.miterLimit = 2; ctx.lineWidth = 2 * style.outlineWidth;
+    ctx.fillStyle = `rgb(${style.fill.join(',')})`;
+    if (style.outline) ctx.strokeStyle = `rgb(${style.outline.join(',')})`;
+    const lines = laid.lines.map((text, i) => {
+      const m = metrics(text, laid.size, faces);
+      return { runs: runs(text, faces), x: -(m.left + m.right) / 2,
+        y: -(laid.lines.length - 1) * laid.lineHeight / 2 + i * laid.lineHeight + (m.ascent - m.descent) / 2 };
+    });
+    // All outlines precede all fills, including at fallback-run boundaries.
+    for (const stroke of style.outline && style.outlineWidth > 0 ? [true, false] : [false]) {
+      for (const line of lines) {
+        let x = line.x;
+        for (const run of line.runs) {
+          ctx.font = `${laid.size}px ${cssFamily(run.family)}`;
+          if (stroke) ctx.strokeText(run.text, x, line.y); else ctx.fillText(run.text, x, line.y);
+          x += ctx.measureText(run.text).width;
+        }
+      }
+    }
+  } finally { ctx.restore(); }
+}
+
+export function captionStyle(fill: Style['fill'] | null | undefined, outline: Style['outline'] | undefined, size: number, bgDark: boolean): Style {
+  const chosen = fill ?? (bgDark ? [255, 255, 255] : [0, 0, 0]);
+  const dark = 0.299 * chosen[0] + 0.587 * chosen[1] + 0.114 * chosen[2] < 128;
+  return { fill: chosen as Style['fill'], outline: outline ?? (dark ? [255, 255, 255] : [0, 0, 0]), outlineWidth: Math.max(2, Math.round(0.12 * size)) };
+}
+function median(values: number[]): number {
+  if (!values.length) return 0;
+  values.sort((a, b) => a - b);
+  const mid = Math.floor(values.length / 2);
+  return values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+}
+export function sourceSize(blocks: [number, number, number, number][], vertical: boolean): number {
+  return median(blocks.map(([x0, y0, x1, y1]) => vertical ? x1 - x0 : y1 - y0));
+}
+export function isVertical(blocks: [number, number, number, number][]): boolean {
+  return blocks.length > 0 && sourceSize(blocks, false) >= 1.5 * sourceSize(blocks, true);
+}
