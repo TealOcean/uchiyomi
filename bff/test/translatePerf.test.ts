@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { setImmediate as immediate } from 'node:timers/promises';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 import sharp from 'sharp';
 import { layout, registerCanvasFonts, type Area } from '../src/lib/translate/letter';
 import { renderVisionPage } from '../src/lib/translate/renderVision';
@@ -74,7 +76,10 @@ test('a 30-word bubble lays out within 150 ms', async (t) => {
 });
 
 test('100 six-bubble pages retain at most 50 MiB beyond render 20', async (t) => {
-  assert.ok(global.gc, 'run with --expose-gc to measure post-GC RSS');
+  // npm test and test:ci pass no --expose-gc (review-2 N1): obtain gc here, and fail loud if that ever stops working,
+  // so the memory check can never be skipped silently.
+  if (!global.gc) { v8.setFlagsFromString('--expose-gc'); global.gc = vm.runInNewContext('gc'); }
+  assert.ok(typeof global.gc === 'function', 'could not obtain gc (neither --expose-gc nor v8.setFlagsFromString); the RSS check cannot run');
   const bytes = await page(), regions = bubbles();
   let twentieth = 0, last = 0;
   for (let i = 1; i <= 100; i++) {

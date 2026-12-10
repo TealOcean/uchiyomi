@@ -258,3 +258,13 @@ test('a caption overlapped at one corner by a sound effect is lettered on the ar
   const rect = report[0].textRect!;
   assert.ok(rect[0] >= 100 - 1e-6 && rect[2] <= 500 + 1e-6 && rect[1] >= 100 - 1e-6 && rect[3] <= 200 + 1e-6, `${rect} inside its own area`);
 });
+// review-2 N3: the 1 px obstacle inset itself. A vertical caption must widen past its narrow source area; the caption
+// touching it below at a decimal edge must not block that growth (rounded outward, the two would overlap by 1 px).
+test('a narrow vertical caption touching a caption below at a decimal edge still widens onto the art', async () => {
+  const a = caption([300, 60, 340, 250.5], 'LATER THAT DAY', 'a'), b = caption([150, 250.5, 490, 300], 'LATER', 'b');
+  a.vision!.blocks = [a.box]; // one tall block: vertical source lettering
+  const { report } = await draw([a, b], [await patchFor(a), await patchFor(b)]);
+  const outcome = new Map(report.map((r) => [r.text, r.outcome]));
+  assert.equal(outcome.get('LATER THAT DAY'), 'art');
+  assert.equal(outcome.get('LATER'), 'art');
+});
