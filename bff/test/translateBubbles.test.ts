@@ -357,3 +357,26 @@ test('bubble text shrinks below the page floor to the bubble floor before boxing
   assert.ok(laidOut.some((o) => o.size < floor), `no bubble used the room below the ${floor} px floor: ${JSON.stringify(outcomes)}`);
   assert.ok(outcomes.some((o) => o.outcome === 'boxed'), `the longest text should still box: ${JSON.stringify(outcomes)}`);
 });
+
+// fix-b1d (The-Boss): an off-centre layout stays in its own shape, never in a touching neighbour's.
+test('an off-centre bubble layout stays inside its own shape next to a touching bubble', async () => {
+  const left = (x: number, y: number) => (y >= 100 && y < 170 && x >= 100 && x < 320) || (x >= 195 && x < 235 && y >= 170 && y < 390);
+  const right = (x: number, y: number) => x >= 320 && x < 540 && y >= 100 && y < 390;
+  const a = bubble('HELLO THERE', [200, 200, 230, 230]);
+  a.source = 'ab'; a.vision!.ink = mask(() => false); a.vision!.shape = mask(left);
+  const b = bubble('HI', [420, 200, 440, 220]);
+  b.source = 'ab'; b.vision = { ...b.vision!, id: 'other', ink: mask(() => false), shape: mask(right) };
+  const { before, pixels, report } = await draw([a, b]);
+  const entry = report.find((e) => e.text === 'HELLO THERE')!;
+  assert.notEqual(entry.outcome, 'boxed');
+  const r = entry.textRect!;
+  assert.ok((r[1] + r[3]) / 2 < 170, `block centre ${r} moved up into the wide band`);
+  for (let y = 0; y < H; y++) for (let x = 0; x < 320; x++) {
+    const k = (y * W + x) * 3;
+    if (Math.abs(pixels[k] - before[k]) > 80 && !left(x, y)) assert.fail(`left bubble drew outside its shape at ${x},${y}`);
+  }
+  for (let y = 0; y < H; y++) for (let x = 320; x < W; x++) {
+    const k = (y * W + x) * 3;
+    if (Math.abs(pixels[k] - before[k]) > 80 && within(x, y, [r[0], r[1], r[2], r[3]])) assert.fail(`left text drew in the right bubble at ${x},${y}`);
+  }
+});

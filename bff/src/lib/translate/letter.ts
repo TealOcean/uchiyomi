@@ -9,6 +9,8 @@ export type Area = { kind: 'rect'; box: [number, number, number, number] }
 export interface LayoutOpts {
   font: string; start: number; floor: number; max: number; cjk: boolean;
   outline: number | ((size: number) => number); tilt?: number; shrinkToFloor?: boolean; measurements?: Measurements;
+  /** Mask areas only: when the centred block overflows, try other block centres inside the same mask (fix-b1d). */
+  offCentre?: boolean;
 }
 export interface Laid {
   size: number; lines: string[]; lineHeight: number; width: number; height: number;
@@ -300,6 +302,29 @@ export function rotatedBounds(box: Laid['rect'], tilt: number, centre = box): La
     Math.max(...points.map((p) => p[0])), Math.max(...points.map((p) => p[1]))];
 }
 
+/**
+ * The block centre nearest (cx, cy) on a bounded grid inside `box` where `fits` holds, or null. A tailed or lopsided
+ * bubble's widest band is often off its centroid (fix-b1d). At most 17 rows by 9 columns of centres are tried.
+ */
+function offCentre(cx: number, cy: number, width: number, height: number, box: Laid['rect'],
+  fits: (x: number, y: number) => boolean): [number, number] | null {
+  const [x0, y0, x1, y1] = box;
+  if (width > x1 - x0 || height > y1 - y0) return null;
+  const axis = (lo: number, hi: number, at: number, steps: number) => {
+    const step = Math.max(2, (hi - lo) / steps), out = [at];
+    for (let d = step; at - d >= lo - 1e-6 || at + d <= hi + 1e-6; d += step) {
+      if (at - d >= lo - 1e-6) out.push(at - d);
+      if (at + d <= hi + 1e-6) out.push(at + d);
+    }
+    return out;
+  };
+  const xs = axis(x0 + width / 2, x1 - width / 2, cx, 8), ys = axis(y0 + height / 2, y1 - height / 2, cy, 16);
+  const centres = xs.flatMap((x) => ys.map((y) => [x, y] as [number, number]))
+    .sort((a, b) => (a[0] - cx) ** 2 + (a[1] - cy) ** 2 - (b[0] - cx) ** 2 - (b[1] - cy) ** 2);
+  for (const [x, y] of centres) if ((x !== cx || y !== cy) && fits(x, y)) return [x, y];
+  return null;
+}
+
 export function layout(text: string, area: Area, o: LayoutOpts): Laid {
   const faces = families(o.font), room = roomFor(area), measurements = o.measurements ?? new Map();
   const clean = text.trim().replace(/\s+/gu, ' ');
@@ -308,6 +333,9 @@ export function layout(text: string, area: Area, o: LayoutOpts): Laid {
   if (!tokens.length) return { size: Math.max(floor, o.max), lines: [], lineHeight: 0, width: 0, height: 0,
     fits: true, hyphenated: false, rect: [room.cx, room.cy, room.cx, room.cy] };
   const separator = o.cjk ? '' : ' ';
+  // Off-centre centres are searched only once the centred search has found nothing at any size (fix-b1d): bubbles that
+  // fit centred keep their layout.
+  let moving = false;
   const attempt = (parts: Token[], hyphenated: boolean, minimum: number): Candidate | undefined => {
     let fallback: Candidate | undefined;
     const maximum = Math.max(floor, o.max);
@@ -331,17 +359,26 @@ export function layout(text: string, area: Area, o: LayoutOpts): Laid {
         // When larger than the bounds, keep a centred overflowing block, rather than anchoring a corner.
         const cx = width <= x1 - x0 ? Math.max(x0 + width / 2, Math.min(x1 - width / 2, room.cx)) : (x0 + x1) / 2;
         const cy = height <= y1 - y0 ? Math.max(y0 + height / 2, Math.min(y1 - height / 2, room.cy)) : (y0 + y1) / 2;
-        const top = cy - height / 2;
-        let overflow = 0;
-        for (let i = 0; i < count; i++) {
-          const hh = (ms[i].ascent + ms[i].descent) / 2 + padding;
-          const yc = top + cellHeight / 2 + i * lineHeight;
-          overflow += room.outside(rotatedBounds([cx - widths[i] / 2, yc - hh, cx + widths[i] / 2, yc + hh], o.tilt ?? 0,
-            [cx - width / 2, top, cx + width / 2, top + height]));
+        // Every line's own rect (with outline and antialias padding) must lie inside the room; `stop` ends the sum early.
+        const overflowAt = (cx: number, top: number, stop = Infinity) => {
+          let sum = 0;
+          for (let i = 0; i < count && sum <= stop; i++) {
+            const hh = (ms[i].ascent + ms[i].descent) / 2 + padding;
+            const yc = top + cellHeight / 2 + i * lineHeight;
+            sum += room.outside(rotatedBounds([cx - widths[i] / 2, yc - hh, cx + widths[i] / 2, yc + hh], o.tilt ?? 0,
+              [cx - width / 2, top, cx + width / 2, top + height]));
+          }
+          return sum;
+        };
+        const centred = cy - height / 2, overflow = overflowAt(cx, centred);
+        let top = centred, at = cx;
+        if (overflow > 1e-6 && moving && area.kind === 'mask') {
+          const moved = offCentre(cx, cy, width, height, room.box, (x, y) => overflowAt(x, y - height / 2, 1e-6) <= 1e-6);
+          if (moved) { at = moved[0]; top = moved[1] - height / 2; }
         }
         const cost = width + 0.5 * (width - Math.min(...widths));
-        const candidate: Candidate = { overflow, cost, laid: { size, lines, lineHeight, width, height,
-          fits: overflow <= 1e-6, hyphenated, rect: [cx - width / 2, top, cx + width / 2, top + height] } };
+        const candidate: Candidate = { overflow: top === centred && at === cx ? overflow : 0, cost, laid: { size, lines, lineHeight, width, height,
+          fits: overflow <= 1e-6 || top !== centred || at !== cx, hyphenated, rect: [at - width / 2, top, at + width / 2, top + height] } };
         if (candidate.laid.fits && (!winner || cost < winner.cost)) winner = candidate;
         if (size === floor && (!fallback || overflow < fallback.overflow || (overflow === fallback.overflow && cost < fallback.cost))) fallback = candidate;
       }
@@ -360,7 +397,12 @@ export function layout(text: string, area: Area, o: LayoutOpts): Laid {
     }
     return best;
   };
-  const plain = attempt(tokens, false, floor)!;
+  let plain = attempt(tokens, false, floor)!;
+  if (!plain.laid.fits && o.offCentre && area.kind === 'mask') {
+    moving = true;
+    const moved = attempt(tokens, false, floor)!;
+    if (moved.laid.fits) plain = moved;
+  }
   if (o.cjk) return plain.laid;
   const threshold = Math.max(floor, plain.laid.size * 1.1);
   if (threshold > o.max) return plain.laid;

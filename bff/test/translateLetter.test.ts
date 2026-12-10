@@ -304,3 +304,18 @@ test('a canvas caption box discards padding that would paint over earlier letter
   assert.equal(box.area[0], 100, 'padding beside earlier lettering is discarded');
   assert.ok(!letter.intersects(box.area, [80, 40, 99, 110]));
 });
+
+// fix-b1d: a lopsided room whose wide band is off the centroid.
+test('a block that overflows when centred fits off centre, every line inside the mask', () => {
+  const w = 200, h = 120, inside = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (y < 30 || (x >= 85 && x < 115)) inside[y * w + x] = 1;
+  const area: letter.Area = { kind: 'mask', x0: 0, y0: 0, w, h, inside };
+  const o = { ...opts, start: 20, floor: 20, max: 20 };
+  assert.equal(letter.layout('HELLO WORLD', area, o).fits, false);
+  const laid = letter.layout('HELLO WORLD', area, { ...o, offCentre: true });
+  assert.equal(laid.fits, true);
+  const c = letter.canvasFor(w, h);
+  letter.drawLettering(c.getContext('2d'), laid, black, FONT, 0);
+  const points = ink(c); assert.ok(points.length > 50);
+  for (const [x, y] of points) assert.equal(inside[y * w + x], 1, `ink outside mask at ${x},${y}`);
+});

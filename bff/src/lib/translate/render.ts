@@ -57,6 +57,8 @@ export interface GroupReport {
   glyphPx: number | null;
   textRect: Region['box'] | null;
   wrap: 'word' | 'word-char' | 'char' | null;
+  /** Canvas bubbles only: line breaks that fall inside a word, and how many of those draw no hyphen (fix-b1d). */
+  breaks?: { midWord: number; bare: number };
 }
 
 /** Fonts in the download's fonts/ folder, by the target language's script. */

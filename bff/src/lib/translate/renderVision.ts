@@ -174,7 +174,10 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     // Each line's own rect (with its outline and antialias padding) must lie inside the mask on every row it covers, so
     // the letters stay inside the bubble. The whole text block's rectangle is not checked: an oval always clips its
     // corners while every letter is inside. Bubbles may go down to BUBBLE_FLOOR_SCALE of the page's floor.
-    const fitOpts = { ...opts, floor: Math.max(12, Math.round(BUBBLE_FLOOR_SCALE * floor)), shrinkToFloor: true };
+    // When nothing fits centred, other centres inside the same mask are tried, in both the 6% and the tight mask, never
+    // another bubble's shape (fix-b1d; owner, 2026-12-10: the tight-mask search too).
+    const fitOpts = { ...opts, floor: Math.max(12, Math.round(BUBBLE_FLOOR_SCALE * floor)), shrinkToFloor: true,
+      offCentre: true };
     const inShape = (l: Laid) => l.fits;
     let laid = mask ? layout(text, { kind: 'mask', ...mask }, fitOpts) : null;
     let used = mask;
@@ -190,7 +193,8 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     // Keep the helper's colour only with a luminance gap of at least 60/255.
     const fill: Style['fill'] = v.fill && Math.abs(lum(...v.fill) - lum(...bg)) >= 60 ? v.fill : dark ? [255, 255, 255] : [0, 0, 0];
     Object.assign(entry, { outcome: laid.size < start ? 'scaled' : 'fit', room: [used.bounds[2] - used.bounds[0], used.bounds[3] - used.bounds[1]],
-      size: laid.size, glyphPx: laid.size, textRect: laid.rect, wrap: cjk ? 'char' : 'word' });
+      size: laid.size, glyphPx: laid.size, textRect: laid.rect, wrap: cjk ? 'char' : 'word',
+      breaks: cjk ? undefined : midWordBreaks(text, laid.lines) });
     bubbles.push({ laid, style: { fill, outline: v.outline ?? null, outlineWidth: outlineWidth(laid.size) }, entry });
   }
   // All bubble erasure precedes patch pasting; all patches precede canvas lettering.
@@ -283,6 +287,26 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
   const output = sharp(page, { raw: { width: W, height: H, channels: 3 } });
   const buffer = await (format === 'png' ? output.png() : format === 'webp' ? output.webp({ quality: 88 }) : output.jpeg({ quality: 88, mozjpeg: true })).toBuffer();
   return { buffer, contentType: `image/${format}` };
+}
+
+/**
+ * Line breaks inside a word of `text`, found by matching the laid lines' words back to the text's words, and how many
+ * of them draw no hyphen at the line's end. Counts toward the unsafe side: any line word that is not a whole text word
+ * counts as a break.
+ */
+export function midWordBreaks(text: string, lines: string[]): { midWord: number; bare: number } {
+  const words = text.trim().split(/\s+/u).filter(Boolean);
+  let midWord = 0, bare = 0, i = 0;
+  for (const [n, line] of lines.entries()) {
+    const parts = line.split(' ').filter(Boolean);
+    const last = parts.at(-1);
+    i += parts.length - 1;
+    if (last === undefined || n === lines.length - 1) continue;
+    if (last === words[i]) { i++; continue; }
+    midWord++;
+    if (!last.endsWith('-') || words[i]?.startsWith(last)) bare++;
+  }
+  return { midWord, bare };
 }
 
 /** Crop a caption's own mask without the bubble-only erosion in maskOf. */
