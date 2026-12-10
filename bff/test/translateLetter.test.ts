@@ -230,3 +230,34 @@ test('sourceSize and isVertical', () => {
   assert.equal(letter.isVertical([[0, 0, 20, 29]]), false);
   assert.equal(letter.isVertical([[0, 0, 20, 30]]), true);
 });
+
+test('freeArea widens about the centre in steps, stopping at fits, obstacles and page edges', () => {
+  const base: letter.Area = { kind: 'rect', box: [80, 30, 100, 130] };
+  const areas = [...letter.freeArea(base, true, [[150, 20, 180, 140]], 200, 160, () => false, 10)];
+  assert.deepEqual(areas[0], base);
+  assert.deepEqual(areas.at(-1), { kind: 'rect', box: [30, 30, 150, 130] });
+  const stopped = [...letter.freeArea(base, true, [], 200, 160, (a) => a.kind === 'rect' && a.box[2] - a.box[0] >= 60, 10)];
+  assert.deepEqual(stopped.at(-1), { kind: 'rect', box: [60, 30, 120, 130] });
+  const edge = [...letter.freeArea(base, true, [], 110, 160, () => false, 10)];
+  assert.deepEqual(edge.at(-1), { kind: 'rect', box: [70, 30, 110, 130] });
+  assert.deepEqual([...letter.freeArea(base, false, [], 200, 160, () => false)], [base]);
+});
+
+test('freeArea preserves mask rows and holes while widening and respects already drawn bounds', () => {
+  const inside = new Uint8Array([0, 1, 0, 0, 1, 0]);
+  const base: letter.Area = { kind: 'mask', x0: 10, y0: 10, w: 3, h: 2, inside };
+  const areas = [...letter.freeArea(base, true, [[15, 10, 18, 12]], 30, 30, () => false, 1)];
+  const last = areas.at(-1)!;
+  assert.equal(last.kind, 'mask');
+  if (last.kind === 'mask') {
+    assert.equal(last.x0, 8); assert.equal(last.w, 7);
+    assert.deepEqual([...last.inside.slice(0, 7)], [0, 1, 1, 1, 1, 1, 0]);
+  }
+});
+
+test('a canvas caption box discards padding that would paint over earlier lettering even when its text fits', () => {
+  const box = letter.captionBox('HI', [100, 50, 180, 100], [[80, 40, 99, 110]], 300, 180, opts);
+  assert.ok(box.laid.fits);
+  assert.equal(box.area[0], 100, 'padding beside earlier lettering is discarded');
+  assert.ok(!letter.intersects(box.area, [80, 40, 99, 110]));
+});

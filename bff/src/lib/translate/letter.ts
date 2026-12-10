@@ -6,7 +6,10 @@ import { FONTS } from './render';
 
 export type Area = { kind: 'rect'; box: [number, number, number, number] }
   | { kind: 'mask'; x0: number; y0: number; w: number; h: number; inside: Uint8Array };
-export interface LayoutOpts { font: string; start: number; floor: number; max: number; cjk: boolean; outline: number }
+export interface LayoutOpts {
+  font: string; start: number; floor: number; max: number; cjk: boolean;
+  outline: number | ((size: number) => number); tilt?: number; shrinkToFloor?: boolean;
+}
 export interface Laid {
   size: number; lines: string[]; lineHeight: number; width: number; height: number;
   fits: boolean; hyphenated: boolean; rect: [number, number, number, number];
@@ -260,10 +263,21 @@ function roomFor(area: Area): Room {
 }
 
 interface Candidate { laid: Laid; overflow: number; cost: number }
+/** Axis-aligned claim of a rotated ink block, including its outline and antialias padding. */
+export function rotatedBounds(box: Laid['rect'], tilt: number, centre = box): Laid['rect'] {
+  if (!tilt) return [...box];
+  const angle = tilt * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle);
+  const cx = (centre[0] + centre[2]) / 2, cy = (centre[1] + centre[3]) / 2;
+  const points = [ [box[0], box[1]], [box[2], box[1]], [box[0], box[3]], [box[2], box[3]] ]
+    .map(([x, y]) => [cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos]);
+  return [Math.min(...points.map((p) => p[0])), Math.min(...points.map((p) => p[1])),
+    Math.max(...points.map((p) => p[0])), Math.max(...points.map((p) => p[1]))];
+}
+
 export function layout(text: string, area: Area, o: LayoutOpts): Laid {
   const faces = families(o.font), room = roomFor(area);
   const clean = text.trim().replace(/\s+/gu, ' ');
-  const floor = Math.max(o.floor, Math.ceil(o.start / 2));
+  const floor = Math.max(o.floor, o.shrinkToFloor ? 0 : Math.ceil(o.start / 2));
   const tokens: Token[] = (o.cjk ? [...clean] : clean.split(' ')).filter(Boolean).map((text) => ({ text }));
   if (!tokens.length) return { size: Math.max(floor, o.max), lines: [], lineHeight: 0, width: 0, height: 0,
     fits: true, hyphenated: false, rect: [room.cx, room.cy, room.cx, room.cy] };
@@ -275,7 +289,7 @@ export function layout(text: string, area: Area, o: LayoutOpts): Laid {
     for (let size = Math.max(floor, o.max); size >= minimum; size--) sizes.push(size);
     if (sizes.at(-1) !== minimum) sizes.push(minimum);
     for (const size of sizes) {
-      const outline = o.outline * size / o.start, padding = outline + 1;
+      const outline = typeof o.outline === 'function' ? o.outline(size) : o.outline * size / o.start, padding = outline + 1;
       const cache = new Map<string, Metrics>();
       const measured = (s: string) => {
         let m = cache.get(s);
@@ -301,7 +315,8 @@ export function layout(text: string, area: Area, o: LayoutOpts): Laid {
         for (let i = 0; i < count; i++) {
           const hh = (ms[i].ascent + ms[i].descent) / 2 + padding;
           const yc = top + cellHeight / 2 + i * lineHeight;
-          overflow += room.outside([cx - widths[i] / 2, yc - hh, cx + widths[i] / 2, yc + hh]);
+          overflow += room.outside(rotatedBounds([cx - widths[i] / 2, yc - hh, cx + widths[i] / 2, yc + hh], o.tilt ?? 0,
+            [cx - width / 2, top, cx + width / 2, top + height]));
         }
         const cost = width + 0.5 * (width - Math.min(...widths));
         const candidate: Candidate = { overflow, cost, laid: { size, lines, lineHeight, width, height,
@@ -377,4 +392,82 @@ export function sourceSize(blocks: [number, number, number, number][], vertical:
 }
 export function isVertical(blocks: [number, number, number, number][]): boolean {
   return blocks.length > 0 && sourceSize(blocks, false) >= 1.5 * sourceSize(blocks, true);
+}
+
+export const intersects = (a: Laid['rect'], b: Laid['rect']): boolean => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+export function areaBounds(area: Area): Laid['rect'] {
+  return area.kind === 'rect' ? area.box : [area.x0, area.y0, area.x0 + area.w, area.y0 + area.h];
+}
+
+/** Symmetric horizontal dilation; the initial shape is retained, including empty rows and internal gaps. */
+export function* freeArea(area: Area, vertical: boolean, obstacles: Laid['rect'][], W: number, H: number,
+  fits: (area: Area) => boolean, step = 8): Generator<Area> {
+  const box = areaBounds(area);
+  // A source area outside the page or intersecting a neighbour cannot safely hold lettering.
+  if (box[0] < 0 || box[1] < 0 || box[2] > W || box[3] > H || obstacles.some((b) => intersects(box, b))) return;
+  let limit = Math.floor(Math.min(box[0], W - box[2]));
+  for (const b of obstacles) {
+    if (b[1] >= box[3] || b[3] <= box[1]) continue;
+    if (b[2] <= box[0]) limit = Math.min(limit, Math.floor(box[0] - b[2]));
+    if (b[0] >= box[2]) limit = Math.min(limit, Math.floor(b[0] - box[2]));
+  }
+  for (let grow = 0; ; grow = Math.min(limit, grow + Math.max(1, Math.round(step)))) {
+    let next: Area;
+    if (area.kind === 'rect') next = { kind: 'rect', box: [box[0] - grow, box[1], box[2] + grow, box[3]] };
+    else if (!grow) next = area;
+    else {
+      const w = area.w + 2 * grow, inside = new Uint8Array(w * area.h);
+      for (let y = 0; y < area.h; y++) {
+        // Prefix counts dilate occupied pixels without filling a gap wider than the growth.
+        const prefix = new Uint32Array(area.w + 1);
+        for (let x = 0; x < area.w; x++) prefix[x + 1] = prefix[x] + (area.inside[y * area.w + x] ? 1 : 0);
+        for (let x = 0; x < w; x++) {
+          const lo = Math.max(0, x - 2 * grow), hi = Math.min(area.w, x + 1);
+          if (hi > lo && prefix[hi] > prefix[lo]) inside[y * w + x] = 1;
+        }
+      }
+      next = { kind: 'mask', x0: area.x0 - grow, y0: area.y0, w, h: area.h, inside };
+    }
+    yield next;
+    if (!vertical || fits(next) || grow === limit) return;
+  }
+}
+
+/** Canvas counterpart of renderPage's padded, rounded caption box and bounded growth. */
+export function captionBox(text: string, anchor: Laid['rect'], obstacles: Laid['rect'][], W: number, H: number,
+  o: LayoutOpts): { area: Laid['rect']; inner: Laid['rect']; laid: Laid } {
+  const pad = Math.round(Math.min(anchor[2] - anchor[0], anchor[3] - anchor[1]) * 0.12) + 4;
+  const caption: Laid['rect'] = [Math.max(0, anchor[0] - pad), Math.max(0, anchor[1] - pad), Math.min(W, anchor[2] + pad), Math.min(H, anchor[3] + pad)];
+  const measure = (area: Laid['rect'], emergency = false, refit = false) => {
+    const margin = Math.max(2, Math.round(Math.min(area[2] - area[0], area[3] - area[1]) * 0.06));
+    const inner: Laid['rect'] = [area[0] + margin, area[1] + margin, area[2] - margin, area[3] - margin];
+    const max = refit ? Math.max(o.floor, Math.min(Math.round(o.start * 0.9), Math.round((inner[3] - inner[1]) * 0.6))) : o.floor;
+    return { area: [...area] as Laid['rect'], inner, laid: layout(text, { kind: 'rect', box: inner },
+      { ...o, start: o.floor, max, outline: 0, tilt: 0, shrinkToFloor: true, cjk: o.cjk || emergency }) };
+  };
+  const room: Laid['rect'] = [...caption];
+  const padding: Laid['rect'][] = [[caption[0], caption[1], anchor[0], caption[3]], [caption[0], caption[1], caption[2], anchor[1]],
+    [anchor[2], caption[1], caption[2], caption[3]], [caption[0], anchor[3], caption[2], caption[3]]];
+  for (let side = 0; side < 4; side++) if (obstacles.some((b) => intersects(padding[side], b))) room[side] = anchor[side];
+  let chosen = measure(room, false, true);
+  if (chosen.laid.fits) return chosen;
+  const areaOf = (b: Laid['rect']) => (b[2] - b[0]) * (b[3] - b[1]), cap = Math.floor(W * H * 0.25);
+  if (areaOf(room) > cap) for (let side = 0; side < 4; side++) room[side] = anchor[side];
+  const blocked = [false, false, false, false];
+  for (let growth = 0; ; growth = Math.max(1, growth * 2)) {
+    chosen = measure(room);
+    if (chosen.laid.fits || blocked.every(Boolean)) break;
+    for (let side = 0; side < 4; side++) {
+      if (blocked[side]) continue;
+      for (let step = Math.max(1, growth); ; step = Math.max(1, Math.floor(step / 2))) {
+        const next: Laid['rect'] = [...room]; next[side] += side < 2 ? -step : step;
+        if (next[0] < 0 || next[1] < 0 || next[2] > W || next[3] > H || areaOf(next) > cap || obstacles.some((b) => intersects(next, b))) {
+          if (step > 1) continue;
+          blocked[side] = true;
+        } else room[side] = next[side];
+        break;
+      }
+    }
+  }
+  return chosen.laid.fits ? measure(room, false, true) : measure(room, true);
 }

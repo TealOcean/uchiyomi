@@ -37,7 +37,7 @@ export interface Region {
   vision?: VisionData;
 }
 
-export type GroupOutcome = 'fit' | 'scaled' | 'boxed' | 'no-room' | 'sfx-skip';
+export type GroupOutcome = 'art' | 'fit' | 'scaled' | 'boxed' | 'no-room' | 'sfx-skip';
 
 /** What happened to one group, in drawing order. Unused drawing measurements are null. */
 export interface GroupReport {
@@ -116,7 +116,7 @@ const LIKE = 60;
 const dist = (d: Buffer, i: number, c: [number, number, number]) => Math.abs(d[i] - c[0]) + Math.abs(d[i + 1] - c[1]) + Math.abs(d[i + 2] - c[2]);
 
 /** The bubble's colour: the colour at the 80th percentile of brightness in the text's box (text is the minority there). */
-function backgroundOf(px: Px, [x0, y0, x1, y1]: Region['box']): { rgb: [number, number, number]; dark: boolean } {
+export function backgroundOf(px: Px, [x0, y0, x1, y1]: Region['box']): { rgb: [number, number, number]; dark: boolean } {
   const samples: [number, number][] = [];
   for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) { const i = (y * px.W + x) * 3; samples.push([lum(px.data, i), i]); }
   if (!samples.length) return { rgb: [255, 255, 255], dark: false };
