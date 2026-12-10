@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { registerCanvasFont, registerCanvasFonts } from './letter';
+import { drawsMissing, registerCanvasFont, registerCanvasFonts } from './letter';
 import { FONTS, fontFor } from './render';
 
 type Kind = 'dialogue' | 'caption';
@@ -8,6 +8,8 @@ const SETTINGS = { dialogue: 'TRANSLATE_FONT_DIALOGUE', caption: 'TRANSLATE_FONT
 const DEFAULT_FONT = path.resolve(__dirname, '../../../fonts/TakezoCondensed.otf');
 const DEFAULT_FAMILY = 'Takezo Condensed';
 let primary: Record<Kind, string> | undefined;
+// Kinds whose face came from a loaded user setting; those faces are never swapped for the Latin fallback.
+const custom = new Set<Kind>();
 const packDirectories = new Set<string>();
 
 function settings(): Record<Kind, string> {
@@ -23,6 +25,7 @@ function settings(): Record<Kind, string> {
     try {
       if (!path.isAbsolute(filename) || !/\.(ttf|otf)$/i.test(filename)) throw new Error('Invalid font path');
       selected[kind] = registerCanvasFont(filename);
+      custom.add(kind);
     } catch {
       // Never include the filename, file contents or native/filesystem exception in logs.
       console.warn(`[translate] ${setting} could not be loaded; using ${DEFAULT_FAMILY}`);
@@ -32,8 +35,16 @@ function settings(): Record<Kind, string> {
   return selected;
 }
 
-/** Select lettering faces; runs() handles per-character fallback in this order. */
-export function letteringFamilies(kind: Kind, lang: string, fontDir: string): string[] {
+const LATIN_FALLBACK = 'Comic Neue';
+
+/**
+ * Select lettering faces; runs() handles per-character fallback in this order. With `text`, the bundled face is kept
+ * only when it has every letter of that text that Comic Neue has (real cmap and ink, I3): Takezo lacks accented
+ * Latin, so "Café" letters in Comic Neue as a whole rather than mixing faces mid-word. Only letters and marks decide:
+ * Takezo also lacks ’ ¿ ° and the like, and an English "DON’T" must stay in Takezo (those fall back one by one, as
+ * before). A user font setting always wins.
+ */
+export function letteringFamilies(kind: Kind, lang: string, fontDir: string, text?: string): string[] {
   const selected = settings(), dir = path.resolve(fontDir);
   if (!packDirectories.has(dir)) {
     try { registerCanvasFonts(dir); }
@@ -44,11 +55,18 @@ export function letteringFamilies(kind: Kind, lang: string, fontDir: string): st
   // FONTS contains Pango descriptions; canvas needs the family without the weight suffix.
   const pack = script[1].split(',').map((family) => family.trim().replace(/ Bold$/, ''));
   const scriptPrimary = script === FONTS.arabic || script === FONTS.cjk;
-  return [...new Set([scriptPrimary ? pack[0] : selected[kind], ...pack.filter((family) => family !== 'Comic Neue')])];
+  const rest = pack.filter((family) => family !== LATIN_FALLBACK);
+  if (scriptPrimary) return [...new Set([pack[0], ...rest])];
+  const letters = text?.replace(/[^\p{L}\p{M}]/gu, '') ?? '';
+  if (!custom.has(kind) && pack.includes(LATIN_FALLBACK) && drawsMissing(letters, selected[kind], LATIN_FALLBACK)) {
+    return [...new Set([LATIN_FALLBACK, ...rest])];
+  }
+  return [...new Set([selected[kind], ...rest])];
 }
 
 /** Test-only: reread environment settings and retry registration after each isolated case. */
 export function resetLetteringFontsForTest(): void {
   primary = undefined;
+  custom.clear();
   packDirectories.clear();
 }

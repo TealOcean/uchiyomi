@@ -111,9 +111,10 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
   const floor = sizeFloor(W, H);
   const measurements: Measurements = new Map();
   const cjk = fontFor(lang) === FONTS.cjk;
-  const dialogue = letteringFamilies('dialogue', lang, fontDir).map((family) => JSON.stringify(family)).join(', ');
-  const faces = letteringFamilies('caption', lang, fontDir).map((family) => JSON.stringify(family)).join(', ');
-  const bubbles: { laid: Laid; style: Style; entry: GroupReport }[] = [];
+  // Chosen per text: a text with letters the bundled face lacks letters wholly in Comic Neue (I3).
+  const fontOf = (kind: 'dialogue' | 'caption', text: string) =>
+    letteringFamilies(kind, lang, fontDir, text).map((family) => JSON.stringify(family)).join(', ');
+  const bubbles: { laid: Laid; style: Style; font: string; entry: GroupReport }[] = [];
   const captions: { r: Region; pasted: boolean; patch?: Patch }[] = [];
   const boxes: { r: Region; text: string; dark: boolean; bg: [number, number, number]; opts: LayoutOpts; font: string; entry: GroupReport }[] = [];
   const drawn: Region['box'][] = [];
@@ -128,7 +129,7 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     const text = prepareTranslation(r.text, lang).trim();
     if (v?.cls === 'sfx' || !text) continue;
     if (!v) {
-      const bg = backgroundOf({ data: page, W, H }, normalizeBox(r.box, W, H));
+      const bg = backgroundOf({ data: page, W, H }, normalizeBox(r.box, W, H)), faces = fontOf('caption', text);
       boxes.push({ r, text, bg: bg.rgb, dark: bg.dark, font: faces, entry: entryFor(r, text, bg.dark),
         opts: { measurements, font: faces, start: Math.max(floor, r.letter), max: Math.max(floor, r.letter), floor, cjk, outline: 0 } });
       continue;
@@ -155,6 +156,7 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     const { size: start } = sourceLettering(v.blocks, Array.from(r.source.replace(/\s/gu, '')).length, floor,
       ink ? { inside: ink, W, H } : null);
     const outlineWidth = (size: number) => v.outline ? Math.max(2, Math.round(0.12 * size)) : 0;
+    const dialogue = fontOf('dialogue', text);
     const opts: LayoutOpts = { measurements, font: dialogue, start, max: 1.5 * start, floor, cjk, outline: outlineWidth };
     const entry = entryFor(r, text, dark);
     if (!shape) { boxes.push({ r, text, bg, dark, opts, font: dialogue, entry }); continue; }
@@ -195,7 +197,7 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     Object.assign(entry, { outcome: laid.size < start ? 'scaled' : 'fit', room: [used.bounds[2] - used.bounds[0], used.bounds[3] - used.bounds[1]],
       size: laid.size, glyphPx: laid.size, textRect: laid.rect, wrap: cjk ? 'char' : 'word',
       breaks: cjk ? undefined : midWordBreaks(text, laid.lines) });
-    bubbles.push({ laid, style: { fill, outline: v.outline ?? null, outlineWidth: outlineWidth(laid.size) }, entry });
+    bubbles.push({ laid, style: { fill, outline: v.outline ?? null, outlineWidth: outlineWidth(laid.size) }, font: dialogue, entry });
   }
   // All bubble erasure precedes patch pasting; all patches precede canvas lettering.
   for (const c of captions) {
@@ -205,8 +207,8 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
   if (!bubbles.length && !captions.length && !boxes.length) return { buffer: bytes, contentType: `image/${format}` };
   // Layout can yield; borrow pooled canvases only after all draw commands are ready.
   const commands: { bounds: Region['box']; draw: (ctx: SKRSContext2D) => void }[] = [];
-  for (const { laid, style, entry } of bubbles) {
-    commands.push({ bounds: laid.rect, draw: (ctx) => drawLettering(ctx, laid, style, dialogue, 0, measurements) });
+  for (const { laid, style, font, entry } of bubbles) {
+    commands.push({ bounds: laid.rect, draw: (ctx) => drawLettering(ctx, laid, style, font, 0, measurements) });
     drawn.push(laid.rect);
     report?.push(entry);
   }
@@ -226,6 +228,7 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     const ink = decodeRle(v.ink, W, H);
     const { vertical, size: start } = sourceLettering(v.blocks, Array.from(r.source.replace(/\s/gu, '')).length, floor,
       ink ? { inside: ink, W, H } : null);
+    const faces = fontOf('caption', text);
     const opts: LayoutOpts = { measurements, font: faces, start, max: 1.5 * start, floor, cjk, tilt: v.tilt,
       outline: (size) => captionStyle(v.fill, v.outline, size, dark).outlineWidth };
     const entry = entryFor(r, text, dark);

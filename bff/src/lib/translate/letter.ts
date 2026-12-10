@@ -173,6 +173,12 @@ function covers(char: string, family: string): boolean {
   return result;
 }
 
+/** True when `fallback` draws some character of `text` that `family` lacks, by each face's cmap and real ink. */
+export function drawsMissing(text: string, family: string, fallback: string): boolean {
+  for (const char of new Set(text)) if (!covers(char, family) && covers(char, fallback)) return true;
+  return false;
+}
+
 /** Keep contiguous characters in a face together, preserving kerning and script shaping. */
 export function runs(text: string, families: string[]): { text: string; family: string }[] {
   const result: { text: string; family: string }[] = [];

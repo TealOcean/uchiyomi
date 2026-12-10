@@ -63,6 +63,8 @@ mkdirSync(join(RES, 'bff'), { recursive: true });
 
 cpSync(webOut, join(RES, 'web'), { recursive: true });
 cpSync(bffDist, join(RES, 'bff', 'dist'), { recursive: true });
+// The bundled lettering font, as both Dockerfiles copy it: fonts.ts loads it from dist's ../../../fonts.
+cpSync(join(REPO, 'bff', 'fonts'), join(RES, 'bff', 'fonts'), { recursive: true });
 for (const f of ['package.json', 'package-lock.json', 'openapi.yaml']) copyFileSync(join(REPO, 'bff', f), join(RES, 'bff', f));
 sh('npm', ['ci', '--omit=dev', '--no-audit', '--no-fund'], join(RES, 'bff'));
 

@@ -128,3 +128,37 @@ test('relative and unreadable overrides warn once per setting without disclosing
   assert.ok(!logged.includes(BANGERS));
   assert.ok(!logged.includes('EACCES'));
 });
+
+// I3: Takezo has no accented Latin, so per-letter fallback drew "Caf|é|" with a lowercase sans é between capitals.
+test('a text with letters Takezo lacks letters wholly in Comic Neue; a text Takezo covers keeps Takezo', () => {
+  for (const [lang, text] of [['es', '¿Señor, qué pasó?'], ['fr', 'Déjà vu, ça! Café'], ['de', 'Straße über']]) {
+    for (const kind of ['dialogue', 'caption'] as const) {
+      const families = letteringFamilies(kind, lang, FONT_DIR, text);
+      assert.equal(families[0], 'Comic Neue');
+      assert.deepEqual(runs(text, families), [{ text, family: 'Comic Neue' }], `${kind} ${lang} draws in one family`);
+    }
+  }
+  // Punctuation Takezo lacks (’ ¿ °) doesn't move a text off it; only letters decide.
+  const english = 'HELLO there, DON’T go! 30°, ¿OK?';
+  const families = letteringFamilies('caption', 'fr', FONT_DIR, english);
+  assert.equal(families[0], 'Takezo Condensed');
+  assert.ok(runs(english, families).filter((run) => run.family === 'Takezo Condensed').map((run) => run.text).join('').includes('HELLO there, DON'));
+  // A letter neither Latin face has (Greek) doesn't move the text off Takezo; that letter alone falls back.
+  assert.equal(letteringFamilies('caption', 'en', FONT_DIR, 'Hi Ω!')[0], 'Takezo Condensed');
+});
+
+test('a user font setting still wins over the accented-text fallback', () => {
+  // The user's font lacks the accents too (Takezo's own file, under its declared family): it is still used.
+  const takezo = path.join(FONT_DIR, 'TakezoCondensed.otf'), text = 'Café déjà vu';
+  process.env.TRANSLATE_FONT_CAPTION = takezo;
+  const caption = letteringFamilies('caption', 'fr', FONT_DIR, text);
+  assert.equal(caption[0], 'Takezo');
+  assert.ok(runs(text, caption).some((run) => run.family === 'Takezo'));
+  assert.equal(letteringFamilies('dialogue', 'fr', FONT_DIR, text)[0], 'Comic Neue');
+  resetLetteringFontsForTest();
+  process.env.TRANSLATE_FONT_DIALOGUE = takezo;
+  assert.equal(letteringFamilies('dialogue', 'es', FONT_DIR, '¿Señor?')[0], 'Takezo');
+  process.env.TRANSLATE_FONT_CAPTION = BANGERS;
+  resetLetteringFontsForTest();
+  assert.equal(letteringFamilies('caption', 'es', FONT_DIR, '¿Señor?')[0], 'Bangers');
+});
