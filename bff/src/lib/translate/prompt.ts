@@ -15,6 +15,8 @@ const TARGETS: Record<string, string> = {
 const SOURCES: Record<string, string> = { ja: 'Japanese', zh: 'Chinese', ko: 'Korean', en: 'English' };
 const LATIN = new Set(['en', 'es', 'fr', 'de', 'pt', 'pt-br']);
 
+/** Every target language code the app offers (the keys of TARGETS). */
+export const TARGET_LANGS = Object.keys(TARGETS);
 export const targetName = (lang: string) => TARGETS[lang.toLowerCase()] ?? TARGETS[lang.toLowerCase().split(/[-_]/)[0]] ?? 'English';
 const sourceName = (lang: string) => SOURCES[lang.toLowerCase().split(/[-_]/)[0]] ?? 'its original language';
 

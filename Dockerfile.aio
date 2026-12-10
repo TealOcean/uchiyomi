@@ -82,6 +82,7 @@ RUN npm ci --omit=dev --no-audit --no-fund 2>/dev/null || npm install --omit=dev
 COPY bff/package.json bff/package-lock.json* ./
 
 COPY --from=api /app/dist ./dist
+COPY bff/fonts/ ./fonts/
 # The API reference the server serves at /api/docs. Next to dist/, where lib/apiDocs.ts resolves it.
 COPY bff/openapi.yaml ./openapi.yaml
 COPY --from=web /w/out ./web

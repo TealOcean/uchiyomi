@@ -21,8 +21,9 @@ import type { VisionData } from './vision';
  * by an older version is not served as current. The translations themselves are kept (pages.ts PIPELINE_VERSION).
  * 3: rooms chosen before painting, non-bubble shapes refused, rooms grown from the text, tighter grouping, size floor.
  * 4: helper bubbles also erase their text blocks' boxes, so lettering the ink mask missed doesn't show under the English.
+ * 5: helper pages drawn entirely with canvas: bubbles laid out in their shape, captions on the art (workstream E).
  */
-export const RENDER_VERSION = 4;
+export const RENDER_VERSION = 5;
 
 export interface Region {
   box: [number, number, number, number];
@@ -37,7 +38,7 @@ export interface Region {
   vision?: VisionData;
 }
 
-export type GroupOutcome = 'fit' | 'scaled' | 'boxed' | 'no-room' | 'sfx-skip';
+export type GroupOutcome = 'art' | 'fit' | 'scaled' | 'boxed' | 'no-room' | 'sfx-skip';
 
 /** What happened to one group, in drawing order. Unused drawing measurements are null. */
 export interface GroupReport {
@@ -56,6 +57,10 @@ export interface GroupReport {
   glyphPx: number | null;
   textRect: Region['box'] | null;
   wrap: 'word' | 'word-char' | 'char' | null;
+  /** Canvas bubbles and boxes: line breaks that fall inside a word, and how many of those draw no hyphen (fix-b1d, fix-b2a). */
+  breaks?: { midWord: number; bare: number };
+  /** Helper pages: the group's first lettering family (Comic Neue when Takezo lacks its letters, I3). */
+  font?: string;
 }
 
 /** Fonts in the download's fonts/ folder, by the target language's script. */
@@ -116,7 +121,7 @@ const LIKE = 60;
 const dist = (d: Buffer, i: number, c: [number, number, number]) => Math.abs(d[i] - c[0]) + Math.abs(d[i + 1] - c[1]) + Math.abs(d[i + 2] - c[2]);
 
 /** The bubble's colour: the colour at the 80th percentile of brightness in the text's box (text is the minority there). */
-function backgroundOf(px: Px, [x0, y0, x1, y1]: Region['box']): { rgb: [number, number, number]; dark: boolean } {
+export function backgroundOf(px: Px, [x0, y0, x1, y1]: Region['box']): { rgb: [number, number, number]; dark: boolean } {
   const samples: [number, number][] = [];
   for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) { const i = (y * px.W + x) * 3; samples.push([lum(px.data, i), i]); }
   if (!samples.length) return { rgb: [255, 255, 255], dark: false };

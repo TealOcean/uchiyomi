@@ -1,7 +1,7 @@
 // Translated pages drawn from the page-vision helper's regions (lib/translate/renderVision.ts, workstream D): dialogue
 // is set inside the bubble's own shape after its lettering is erased (no flood fill), a caption's cleanup patch is
-// pasted before its English goes in today's caption box, a caption without a patch is drawn exactly as render.ts draws
-// it, and sound effects are left as drawn. Synthetic pages only (sharp); the bundled test font, as translateRender uses.
+// pasted before its English is lettered on the art; a caption without a patch gets a canvas box,
+// and sound effects are left as drawn. Synthetic pages only (sharp); the bundled test font, as translateRender uses.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -139,19 +139,19 @@ const greenPatch = async (regionId = 'r0'): Promise<Patch> => ({
 });
 const isGreen = (d: Buffer, x: number, y: number) => { const i = (y * W + x) * 3; return d[i] < 30 && d[i + 1] > 170 && d[i + 2] < 30; };
 
-test('caption with a patch: the patch is pasted at x, y and the English sits in today\'s caption box', async () => {
+test('caption with a patch: the patch is pasted at x, y and the English sits on the art', async () => {
   const before = await encode(pageRaw({ art: true }));
   const report: GroupReport[] = [];
   const out = await renderVisionPage(before, [region({ text: 'This is a caption', vision: vision('caption') })], [await greenPatch()], 'en', FONTS, report);
   const after = await rawOf(out.buffer);
-  // Outside today's caption box (the text's union padded by 12% of its short side, plus 4 px) the patch shows.
+  // Away from the English the patch shows; there is no caption-box fill.
   for (const [x, y] of [[100, 100], [299, 100], [100, 199], [299, 199], [110, 150], [290, 150]] as const)
     assert.ok(isGreen(after, x, y), `patch pixel ${x},${y}`);
   assert.ok(!isGreen(after, 99, 99) && !isGreen(after, 300, 200), 'nothing green outside the patch');
   assert.equal(report.length, 1);
-  assert.equal(report[0].outcome, 'fit');
-  const box: Box = [125, 115, 275, 185];
-  assert.deepEqual(report[0].paint, box, 'today\'s caption box');
+  assert.equal(report[0].outcome, 'art');
+  const box: Box = [80, 80, 320, 220];
+  assert.equal(report[0].paint, null, 'no box is painted');
   const t = report[0].textRect!;
   assert.ok(t[0] >= box[0] && t[1] >= box[1] && t[2] <= box[2] && t[3] <= box[3], `text ${t} inside ${box}`);
 });
@@ -168,19 +168,21 @@ test('a patched caption with a short reading is still drawn (the sound-effect ru
 test('a patch for another region is not pasted here', async () => {
   const beforeRaw = pageRaw({ art: true });
   const before = await encode(beforeRaw);
-  const old = region({ text: 'This is a caption' });
-  const want = await renderPage(before, [old], 'en', FONTS);
-  const got = await renderVisionPage(before, [region({ text: 'This is a caption', vision: vision('caption') })], [await greenPatch('r9')], 'en', FONTS);
+  const caption = region({ text: 'This is a caption', vision: vision('caption') });
+  const want = await renderVisionPage(before, [caption], [], 'en', FONTS);
+  const got = await renderVisionPage(before, [caption], [await greenPatch('r9')], 'en', FONTS);
   assert.equal(differing(got.buffer, want.buffer), 0);
 });
 
-test('caption without a patch: drawn exactly as render.ts draws a caption today', async () => {
+test('caption without a patch: drawn in a plain canvas box', async () => {
   const before = await encode(pageRaw({ art: true }));
   const old = region({ text: 'This is a caption' });
-  const want = await renderPage(before, [old], 'en', FONTS);
-  const got = await renderVisionPage(before, [{ ...old, vision: vision('caption') }], [], 'en', FONTS);
-  assert.equal(differing(got.buffer, want.buffer), 0);
-  assert.equal(got.contentType, want.contentType);
+  const report: GroupReport[] = [];
+  const got = await renderVisionPage(before, [{ ...old, vision: vision('caption') }], [], 'en', FONTS, report);
+  assert.equal(report[0].outcome, 'boxed');
+  assert.deepEqual(report[0].paint, [125, 115, 275, 185]);
+  assert.ok(report[0].size! >= 12 && report[0].textRect);
+  assert.equal(got.contentType, 'image/png');
 });
 
 test('sound effect: its pixels are unchanged, whatever text it carries', async () => {
@@ -223,7 +225,61 @@ test('helper regions with decimal boxes (as the helper gives them) are drawn, no
     lines: BARS.map(([a, b, c, d]) => [a + 0.3, b + 0.6, c + 0.2, d + 0.7] as Box), text: 'This is a caption',
     vision: vision('caption') })], [await greenPatch()], 'en', FONTS, report);
   assert.equal(report.length, 1);
-  assert.equal(report[0].outcome, 'fit');
-  for (const v of [...report[0].paint!, ...report[0].textRect!]) assert.ok(Number.isInteger(v));
+  assert.equal(report[0].outcome, 'art');
+  assert.equal(report[0].paint, null);
+  for (const v of report[0].textRect!) assert.ok(Number.isFinite(v));
+  const boxed: GroupReport[] = [];
+  await renderVisionPage(before, [region({ box: [135.4, 125.6, 264.7, 174.2], text: 'This is a caption', vision: vision('caption') })], [], 'en', FONTS, boxed);
+  for (const v of boxed[0].paint!) assert.ok(Number.isInteger(v));
   assert.ok(isGreen(await rawOf(out.buffer), 100, 100), 'the patch is still pasted');
+});
+
+for (const [width, height] of [[1080, 16000], [4000, 6000]]) {
+  test(`oversized ${width}x${height} helper page renders lettering across a tile boundary`, async () => {
+    const bytes = await sharp({ create: { width, height, channels: 3, background: 'white' } }).png().toBuffer();
+    const y = Math.floor(16 * 1024 * 1024 / width);
+    const box: Box = [100, y - 50, width - 100, y + 50];
+    const r = region({ box, text: 'HELLO OVERSIZED PAGE', letter: 40,
+      vision: { id: 'large', cls: 'caption', blocks: [box], ink: { size: [height, width], counts: [width * height] },
+        tilt: 0, fill: [0, 0, 0], outline: null } });
+    const report: GroupReport[] = [];
+    const out = await renderVisionPage(bytes, [r], [], 'en', FONTS, report);
+    const meta = await sharp(out.buffer).metadata();
+    assert.equal(meta.width, width); assert.equal(meta.height, height); assert.equal(out.contentType, 'image/png');
+    assert.equal(report.length, 1); assert.ok(report[0].textRect);
+    const [l, top, right, bottom] = report[0].textRect!;
+    assert.ok(top < y && bottom > y, 'lettering crosses the tile boundary');
+    const strip = async (a: number, b: number) => sharp(out.buffer).extract({ left: Math.floor(l), top: a,
+      width: Math.ceil(right) - Math.floor(l), height: b - a }).removeAlpha().raw().toBuffer();
+    assert.ok((await strip(Math.floor(top), y)).some((v) => v < 100), 'lettering above boundary');
+    assert.ok((await strip(y, Math.ceil(bottom))).some((v) => v < 100), 'lettering below boundary');
+    const corner = await sharp(out.buffer).extract({ left: 0, top: 0, width: 20, height: 20 }).raw().toBuffer();
+    assert.ok(corner.every((v) => v === 255), 'unclaimed art survives');
+  });
+}
+
+test('concurrent helper renders stay byte-identical while region layout yields', async () => {
+  const bytes = await encode(pageRaw({ bubble: true, art: true }));
+  const pages = [
+    [region({ vision: vision('bubble') })],
+    [region({ text: 'This is a caption', vision: vision('caption') })],
+  ];
+  const expected = [];
+  for (const regions of pages) expected.push((await renderVisionPage(bytes, regions, [], 'en', FONTS)).buffer);
+  const actual = await Promise.all(Array.from({ length: 6 }, (_, i) => renderVisionPage(bytes, pages[i % 2], [], 'en', FONTS)));
+  for (let i = 0; i < actual.length; i++) assert.equal(differing(actual[i].buffer, expected[i % 2]), 0);
+});
+
+// I3 end to end: a caption whose letters Takezo lacks is lettered wholly in Comic Neue; an English one keeps Takezo.
+test('Spanish captions letter in Comic Neue and an English caption in Takezo, through the page renderer', async () => {
+  const before = await encode(pageRaw({ art: true }));
+  const accented: GroupReport[] = [], english: GroupReport[] = [];
+  await renderVisionPage(before, [region({ text: 'Señor, qué pasó', vision: vision('caption') })], [await greenPatch()], 'es', FONTS, accented);
+  await renderVisionPage(before, [region({ text: 'This is a caption', vision: vision('caption') })], [await greenPatch()], 'en', FONTS, english);
+  assert.equal(accented[0].font, 'Comic Neue');
+  assert.equal(english[0].font, 'Takezo Condensed');
+  // Per language (owner, 2026-12-10): an accent-free Spanish caption letters in Comic Neue too.
+  const plain: GroupReport[] = [];
+  await renderVisionPage(before, [region({ text: 'VAMOS', vision: vision('caption') })], [await greenPatch()], 'es', FONTS, plain);
+  assert.equal(plain[0].font, 'Comic Neue');
 });

@@ -1,28 +1,29 @@
 import sharp from 'sharp';
+import { setImmediate as yieldRegion } from 'node:timers/promises';
+import type { SKRSContext2D } from '@napi-rs/canvas';
 import {
-  centredRect, fitText, FONTS, fontFor, innerRect, prepareTranslation, registerFonts, renderPage, sizeFloor, textRooms,
+  backgroundOf, FONTS, fontFor, normalizeBox, prepareTranslation, renderPage, sizeFloor,
   type GroupReport, type Mask, type Region,
 } from './render';
 import type { Patch, Rle } from './vision';
+import {
+  areaBounds, canvasFor, captionBox, captionStyle, drawLettering, freeArea, intersects, layout, rotatedBounds,
+  sourceLettering, PIXEL_BUDGET, type Area, type Laid, type LayoutOpts, type Style, type Measurements,
+} from './letter';
+import { letteringFamilies } from './fonts';
 
-/**
- * Translated pages drawn from the page-vision helper's regions (workstream D; the regions come from pagesVision.ts).
- * The minimum to go live before caption lettering (workstream E):
- *
- * - a bubble: its lettering (`ink`, and everything inside its text blocks' boxes widened by BLOCK_PAD) is erased to
- *   the bubble's own background, inside its `shape` only, and the English
- *   is set inside the shape with render.ts's rooms and text fitting. No flood fill: the shape is the helper's mask. A
- *   translation that fits nowhere in the shape at the size floor goes in today's caption box instead;
- * - a caption with a cleanup patch: the patch is pasted, then the English goes in today's plain caption box;
- * - a caption without a patch (none was made, or it never came): drawn exactly as render.ts draws it today;
- * - a sound effect: left as drawn.
- *
- * The helper's `fill`, `outline` and `tilt` are kept on the stored region for workstream E's lettering; this module
- * does not draw with them. Text colour follows the background, as render.ts does.
- */
+/** Helper pages use canvas over the prepared art. Bubbles retain BLOCK_PAD erasure and fit their shape;
+ * patched captions keep source styling, and missing/unfitting areas get a plain canvas box. */
 
 /** Pixels a bubble's text-block boxes are widened by before they are erased (see renderVisionPage). */
 export const BLOCK_PAD = 3;
+/**
+ * Bubble text may shrink below the page's size floor to this fraction of it before the bubble is boxed (owner,
+ * 2026-12-09: "option 3", a slightly smaller size inside the bubble beats a box or text over the outline).
+ */
+export const BUBBLE_FLOOR_SCALE = 0.85;
+/** A bubble's fallback inner margin in px, used only when its 6% margin cannot hold the text (fix-b1c). */
+export const TIGHT_MARGIN = 2;
 
 const lum = (r: number, g: number, b: number) => 0.299 * r + 0.587 * g + 0.114 * b;
 
@@ -47,8 +48,9 @@ function histMedian(h: Uint32Array, n: number): number {
   return 255;
 }
 
-/** A shape as render.ts's rooms read it: shrunk by a pixel so the outline stays crisp, as its flood fill's mask is. */
-function maskOf(shape: Uint8Array, W: number, H: number): Mask | null {
+/** Square erosion keeps text away from every edge and hole, by 6% of the shorter dimension (at least 2px), or by
+ * `fixed` px when given. */
+function maskOf(shape: Uint8Array, W: number, H: number, fixed?: number): Mask | null {
   let x0 = W, y0 = H, x1 = -1, y1 = -1;
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     if (!shape[y * W + x]) continue;
@@ -56,12 +58,16 @@ function maskOf(shape: Uint8Array, W: number, H: number): Mask | null {
   }
   if (x1 < 0) return null;
   const w = x1 - x0 + 1, h = y1 - y0 + 1;
-  const at = (x: number, y: number) => x >= 0 && y >= 0 && x < W && y < H && shape[y * W + x] === 1;
+  const margin = fixed ?? Math.max(2, Math.round(Math.min(w, h) * 0.06));
+  const stride = w + 1, sums = new Uint32Array(stride * (h + 1));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++)
+    sums[(y + 1) * stride + x + 1] = (shape[(y0 + y) * W + x0 + x] ? 1 : 0)
+      + sums[y * stride + x + 1] + sums[(y + 1) * stride + x] - sums[y * stride + x];
   const inside = new Uint8Array(w * h);
   let mx0 = w, my0 = h, mx1 = -1, my1 = -1, sx = 0, sy = 0, n = 0;
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const gx = x0 + x, gy = y0 + y;
-    if (!at(gx, gy) || !at(gx - 1, gy) || !at(gx + 1, gy) || !at(gx, gy - 1) || !at(gx, gy + 1)) continue;
+  for (let y = margin; y < h - margin; y++) for (let x = margin; x < w - margin; x++) {
+    const l = x - margin, r = x + margin + 1, t = y - margin, b = y + margin + 1;
+    if (sums[b * stride + r] - sums[t * stride + r] - sums[b * stride + l] + sums[t * stride + l] !== (2 * margin + 1) ** 2) continue;
     inside[y * w + x] = 1;
     sx += x; sy += y; n++;
     if (x < mx0) mx0 = x; if (x > mx1) mx1 = x; if (y < my0) my0 = y; if (y > my1) my1 = y;
@@ -95,66 +101,68 @@ export function drawTranslated(bytes: Buffer, regions: Region[], patches: Patch[
 /**
  * The translated copy of a page read by the helper: `regions` as stored (vision.ts storedRegions), `patches` its caption
  * patches (any may be missing). Returns bytes in the page's own format. With `report`, one entry per drawn bubble and
- * render.ts's entries for the captions.
+ * caption, with canvas geometry.
  */
 export async function renderVisionPage(bytes: Buffer, regions: Region[], patches: Patch[], lang: string, fontDir: string, report?: GroupReport[]): Promise<Drawn> {
-  await registerFonts(fontDir);
   const meta = await sharp(bytes).metadata();
   const W = meta.width ?? 0, H = meta.height ?? 0;
   const format = meta.format === 'png' ? 'png' : meta.format === 'webp' ? 'webp' : 'jpeg';
   const page = await sharp(bytes).removeAlpha().toColourspace('srgb').raw().toBuffer();
   const floor = sizeFloor(W, H);
-  const [, font] = fontFor(lang);
+  const measurements: Measurements = new Map();
   const cjk = fontFor(lang) === FONTS.cjk;
-  let changed = false;
-
-  // What render.ts draws afterwards: captions, and bubbles that fit nowhere in their shape. Everything else goes along
-  // with no text, so its box still keeps a growing caption box away (render.ts's neighbours).
-  const rest: Region[] = [];
-  const onArt = new Set<Region>();
-  const later = (r: Region, art: boolean) => { const x = { ...r }; rest.push(x); if (art) onArt.add(x); };
+  // Chosen per text: a text with letters the bundled face lacks letters wholly in Comic Neue (I3).
+  const fontOf = (kind: 'dialogue' | 'caption') =>
+    letteringFamilies(kind, lang, fontDir).map((family) => JSON.stringify(family)).join(', ');
+  // The group's first lettering family, as reported (GroupReport.font).
+  const primaryOf = (faces: string): string => JSON.parse(faces.split(', ')[0]);
+  const bubbles: { laid: Laid; style: Style; font: string; entry: GroupReport }[] = [];
+  const captions: { r: Region; pasted: boolean; patch?: Patch }[] = [];
+  const boxes: { r: Region; text: string; dark: boolean; bg: [number, number, number]; opts: LayoutOpts; font: string; entry: GroupReport }[] = [];
+  const drawn: Region['box'][] = [];
+  const entryFor = (r: Region, text: string, dark: boolean): GroupReport => ({
+    n: 1, boxes: r.vision?.blocks ?? r.lines ?? [r.box], source: r.source, text, letter: r.letter, dark,
+    outcome: 'boxed', mask: null, paint: null, room: null, size: null, glyphPx: null, textRect: null, wrap: null,
+  });
 
   for (const r of regions) {
+    await yieldRegion();
     const v = r.vision;
     const text = prepareTranslation(r.text, lang).trim();
-    if (!v) { later(r, false); continue; }
-    if (v.cls === 'sfx' || !text) { later({ ...r, text: '' }, false); continue; }
+    if (v?.cls === 'sfx' || !text) continue;
+    if (!v) {
+      const bg = backgroundOf({ data: page, W, H }, normalizeBox(r.box, W, H)), faces = fontOf('caption');
+      boxes.push({ r, text, bg: bg.rgb, dark: bg.dark, font: faces, entry: { ...entryFor(r, text, bg.dark), font: primaryOf(faces) },
+        opts: { measurements, font: faces, start: Math.max(floor, r.letter), max: Math.max(floor, r.letter), floor, cjk, outline: 0 } });
+      continue;
+    }
     if (v.cls === 'caption') {
-      const patch = patches.find((p) => p.regionId === v.id);
-      const pasted = patch ? await pastePatch(page, W, H, patch) : false;
-      changed ||= pasted;
-      later(r, pasted);
+      captions.push({ r, pasted: false });
       continue;
     }
     // A bubble: set inside its shape, or, when the shape is missing or holds the text nowhere, in today's caption box.
     const shape = decodeRle(v.shape, W, H);
     const mask = shape && maskOf(shape, W, H);
-    if (!shape || !mask) { later(r, true); continue; }
     const ink = decodeRle(v.ink, W, H);
     // The bubble's background: the middle colour of its shape away from the lettering.
     const hist = [new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)];
     let n = 0;
     for (let k = 0; k < W * H; k++) {
-      if (!shape[k] || ink?.[k]) continue;
+      if (!shape?.[k] || ink?.[k]) continue;
       for (let c = 0; c < 3; c++) hist[c][page[k * 3 + c]]++;
       n++;
     }
-    const bg = n ? hist.map((h) => histMedian(h, n)) : [255, 255, 255];
+    const bg = (n ? hist.map((h) => histMedian(h, n)) : shape ? [255, 255, 255]
+      : backgroundOf({ data: page, W, H }, normalizeBox(r.box, W, H)).rgb) as [number, number, number];
     const dark = lum(bg[0], bg[1], bg[2]) < 110;
-    const anchor: Region['box'] = v.blocks.length
-      ? [Math.min(...v.blocks.map((b) => b[0])), Math.min(...v.blocks.map((b) => b[1])), Math.max(...v.blocks.map((b) => b[2])), Math.max(...v.blocks.map((b) => b[3]))]
-      : mask.bounds;
-    let best: { area: Region['box']; t: Awaited<ReturnType<typeof fitText>>; w: number; h: number } | undefined;
-    for (const area of [...textRooms(mask, anchor, r.letter), innerRect(mask), centredRect(mask, 1), centredRect(mask, 1.5)]) {
-      // The room's inner margin, as render.ts measures its rooms.
-      const aw = area[2] - area[0], ah = area[3] - area[1];
-      const inner = Math.max(2, Math.round(Math.min(aw, ah) * 0.06));
-      const w = aw - 2 * inner, h = ah - 2 * inner;
-      if (w < 8 || h < 8) continue;
-      const t = await fitText(text, dark, font, w, h, r.letter, cjk, floor);
-      if (t.fits && (!best || t.size > best.t.size || (t.size === best.t.size && w * h > best.w * best.h))) best = { area, t, w, h };
-    }
-    if (!best) { later(r, true); continue; }
+    const { size: start } = sourceLettering(v.blocks, Array.from(r.source.replace(/\s/gu, '')).length, floor,
+      ink ? { inside: ink, W, H } : null);
+    const outlineWidth = (size: number) => v.outline ? Math.max(2, Math.round(0.12 * size)) : 0;
+    const dialogue = fontOf('dialogue');
+    const opts: LayoutOpts = { measurements, font: dialogue, start, max: 1.5 * start, floor, cjk, outline: outlineWidth };
+    const entry = entryFor(r, text, dark);
+    entry.font = primaryOf(dialogue);
+    if (!shape) { boxes.push({ r, text, bg, dark, opts, font: dialogue, entry }); continue; }
     // The ink mask can miss lettering the helper read: a whole column, when a sound-effect box elsewhere on the page clips
     // it (the helper keeps sound effects out of the ink), or a mask that comes out thin. Inside the bubble, the text
     // blocks' own boxes are erased too (owner, 2026-12-09), widened by only BLOCK_PAD so art beside the text survives.
@@ -165,24 +173,184 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
       const x1 = Math.min(W, Math.ceil(b[2]) + BLOCK_PAD), y1 = Math.min(H, Math.ceil(b[3]) + BLOCK_PAD);
       for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (shape[y * W + x]) erase(y * W + x);
     }
-    const { area, t } = best;
-    const left = area[0] + Math.round((area[2] - area[0] - t.info.width) / 2);
-    const top = area[1] + Math.round((area[3] - area[1] - t.info.height) / 2);
-    const glyphs = await sharp(t.data).toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-    blend(page, W, H, glyphs.data, glyphs.info.width, glyphs.info.height, left, top);
-    changed = true;
-    report?.push({
-      n: 1, boxes: v.blocks, source: r.source, text, letter: r.letter, dark, outcome: 'fit',
-      mask: { bounds: mask.bounds, centroidInside: !!mask.inside[(Math.round(mask.cy) - mask.y0) * mask.w + Math.round(mask.cx) - mask.x0] },
-      paint: null, room: [best.w, best.h], size: t.size, glyphPx: t.size,
-      textRect: [left, top, left + t.info.width, top + t.info.height], wrap: t.wrap,
-    });
-    later({ ...r, text: '' }, false);
+    // Bubbles shrink to their floor (not start/2): a smaller size inside the shape beats a box. When the 6% margin refuses
+    // the source size, a tight mask (TIGHT_MARGIN px, plus each line's outline and antialias padding) is tried too, and
+    // the larger fitting size wins (the 6% margin on a tie). It is tried whenever the 6% margin stops below the growth cap.
+    // Each line's own rect (with its outline and antialias padding) must lie inside the mask on every row it covers, so
+    // the letters stay inside the bubble. The whole text block's rectangle is not checked: an oval always clips its
+    // corners while every letter is inside. Bubbles may go down to BUBBLE_FLOOR_SCALE of the page's floor.
+    // When nothing fits centred, other centres inside the same mask are tried, in both the 6% and the tight mask, never
+    // another bubble's shape (fix-b1d; owner, 2026-12-10: the tight-mask search too).
+    const fitOpts = { ...opts, floor: Math.max(12, Math.round(BUBBLE_FLOOR_SCALE * floor)), shrinkToFloor: true,
+      offCentre: true };
+    const inShape = (l: Laid) => l.fits;
+    let laid = mask ? layout(text, { kind: 'mask', ...mask }, fitOpts) : null;
+    let used = mask;
+    if (laid && !inShape(laid)) laid = null;
+    if (mask && (!laid || laid.size < opts.max)) {
+      const tight = maskOf(shape, W, H, TIGHT_MARGIN);
+      const near = tight && layout(text, { kind: 'mask', ...tight }, fitOpts);
+      if (near && inShape(near) && (!laid || near.size > laid.size)) { laid = near; used = tight; }
+    }
+    if (used) entry.mask = { bounds: used.bounds,
+      centroidInside: !!used.inside[(Math.round(used.cy) - used.y0) * used.w + Math.round(used.cx) - used.x0] };
+    if (!used || !laid?.fits) { boxes.push({ r, text, bg, dark, opts, font: dialogue, entry }); continue; }
+    // Keep the helper's colour only with a luminance gap of at least 60/255.
+    const fill: Style['fill'] = v.fill && Math.abs(lum(...v.fill) - lum(...bg)) >= 60 ? v.fill : dark ? [255, 255, 255] : [0, 0, 0];
+    Object.assign(entry, { outcome: laid.size < start ? 'scaled' : 'fit', room: [used.bounds[2] - used.bounds[0], used.bounds[3] - used.bounds[1]],
+      size: laid.size, glyphPx: laid.size, textRect: laid.rect, wrap: cjk ? 'char' : 'word',
+      breaks: cjk ? undefined : midWordBreaks(text, laid.lines) });
+    bubbles.push({ laid, style: { fill, outline: v.outline ?? null, outlineWidth: outlineWidth(laid.size) }, font: dialogue, entry });
   }
-  // Nothing changed: render.ts draws the stored page itself, so a page of unpatched captions is drawn exactly as today.
-  if (!changed) return renderPage(bytes, rest, lang, fontDir, report, { onArt });
-  const prepared = await sharp(page, { raw: { width: W, height: H, channels: 3 } }).png({ compressionLevel: 1 }).toBuffer();
-  return renderPage(prepared, rest, lang, fontDir, report, { onArt, format });
+  // All bubble erasure precedes patch pasting; all patches precede canvas lettering.
+  for (const c of captions) {
+    c.patch = patches.find((p) => p.regionId === c.r.vision!.id);
+    c.pasted = c.patch ? await pastePatch(page, W, H, c.patch) : false;
+  }
+  if (!bubbles.length && !captions.length && !boxes.length) return { buffer: bytes, contentType: `image/${format}` };
+  // Layout can yield; borrow pooled canvases only after all draw commands are ready.
+  const commands: { bounds: Region['box']; draw: (ctx: SKRSContext2D) => void }[] = [];
+  for (const { laid, style, font, entry } of bubbles) {
+    commands.push({ bounds: laid.rect, draw: (ctx) => drawLettering(ctx, laid, style, font, 0, measurements) });
+    drawn.push(laid.rect);
+    report?.push(entry);
+  }
+  // storedRegions preserves the helper's panel-aware page reading order.
+  for (const { r, pasted, patch } of captions) {
+    await yieldRegion();
+    const v = r.vision!, text = prepareTranslation(r.text, lang).trim();
+    const anchor = normalizeBox(r.box, W, H);
+    const bg = backgroundOf({ data: page, W, H }, anchor);
+    const patchArea = patch ? normalizeBox([patch.x, patch.y, patch.x + patch.w, patch.y + patch.h], W, H) : anchor;
+    const luminance = new Uint32Array(256); let n = 0;
+    for (let y = patchArea[1]; y < patchArea[3]; y++) for (let x = patchArea[0]; x < patchArea[2]; x++) {
+      const k = (y * W + x) * 3;
+      luminance[Math.round(lum(page[k], page[k + 1], page[k + 2]))]++; n++;
+    }
+    const dark = histMedian(luminance, n) < 110;
+    const ink = decodeRle(v.ink, W, H);
+    const { vertical, size: start } = sourceLettering(v.blocks, Array.from(r.source.replace(/\s/gu, '')).length, floor,
+      ink ? { inside: ink, W, H } : null);
+    const faces = fontOf('caption');
+    const opts: LayoutOpts = { measurements, font: faces, start, max: 1.5 * start, floor, cjk, tilt: v.tilt,
+      outline: (size) => captionStyle(v.fill, v.outline, size, dark).outlineWidth };
+    const entry = entryFor(r, text, dark);
+    entry.font = primaryOf(faces);
+    // Touching boxes are not an overlap (I5): normalizeBox rounds decimal edges outward, so every obstacle gives up 1 px.
+    const inset = (b: Region['box']): Region['box'] => [b[0] + 1, b[1] + 1, b[2] - 1, b[3] - 1];
+    const others = regions.filter((other) => other !== r).map((other) => inset(normalizeBox(other.box, W, H)));
+    const lettered = drawn.map(inset), obstacles = [...others, ...lettered];
+    let best: { laid: Laid; area: Area; rect: Region['box'] } | undefined;
+    if (pasted) {
+      const shape = decodeRle(v.shape, W, H);
+      const area = shape ? captionArea(shape, W, H) : { kind: 'rect' as const, box: anchor };
+      const bounds = area && areaBounds(area);
+      const needed = vertical && bounds ? layout(text, { kind: 'rect', box: [0, 0, W, bounds[3] - bounds[1]] },
+        { ...opts, max: start, floor: start }).width : undefined;
+      // The caption's own area is always available (I5): neighbours count only against the text's part outside it, and
+      // drawn lettering counts everywhere.
+      const own = area && areaBounds(area);
+      const clashes = (rect: Region['box']) => lettered.some((b) => intersects(rect, b)) || !!own && outside(rect, own)
+        .some((part) => others.some((b) => intersects(part, b)));
+      if (area) for (const free of freeArea(area, vertical, obstacles, W, H, () => !!best && best.laid.size >= start, 8, needed)) {
+        const laid = layout(text, free, opts), rect = rotatedBounds(laid.rect, v.tilt);
+        if (!laid.fits || rect[0] < 0 || rect[1] < 0 || rect[2] > W || rect[3] > H || clashes(rect)) continue;
+        if (!best || laid.size > best.laid.size) best = { laid, area: free, rect };
+      }
+    }
+    if (best) {
+      const laid = best.laid;
+      commands.push({ bounds: best.rect, draw: (ctx) => drawLettering(ctx, laid,
+        captionStyle(v.fill, v.outline, laid.size, dark), faces, v.tilt, measurements) });
+      drawn.push(best.rect);
+      const room = areaBounds(best.area);
+      Object.assign(entry, { outcome: 'art', room: [room[2] - room[0], room[3] - room[1]], size: best.laid.size,
+        glyphPx: best.laid.size, textRect: best.rect, wrap: cjk ? 'char' : 'word' });
+      report?.push(entry);
+    } else boxes.push({ r, text, bg: bg.rgb, dark: bg.dark, opts, font: faces, entry });
+  }
+  // Fallback boxes are last; they grow around the source and avoid every earlier claim.
+  for (const { r, text, bg, dark, opts, font, entry } of boxes) {
+    await yieldRegion();
+    const obstacles = [...regions.filter((other) => other !== r).map((other) => normalizeBox(other.box, W, H)), ...drawn];
+    const box = captionBox(text, normalizeBox(r.box, W, H), obstacles, W, H, opts);
+    const [x0, y0, x1, y1] = box.area, radius = Math.round(Math.min(x1 - x0, y1 - y0) * 0.18);
+    commands.push({ bounds: [Math.min(x0, box.laid.rect[0]), Math.min(y0, box.laid.rect[1]),
+      Math.max(x1, box.laid.rect[2]), Math.max(y1, box.laid.rect[3])], draw: (ctx) => {
+      ctx.fillStyle = `rgb(${bg.join(',')})`;
+      ctx.beginPath(); ctx.roundRect(x0, y0, x1 - x0, y1 - y0, radius); ctx.fill();
+      drawLettering(ctx, box.laid, { fill: dark ? [255, 255, 255] : [0, 0, 0], outline: null, outlineWidth: 0 }, font, 0, measurements);
+    } });
+    drawn.push(box.area, box.laid.rect);
+    Object.assign(entry, { dark, paint: box.area, room: [box.inner[2] - box.inner[0], box.inner[3] - box.inner[1]],
+      size: box.laid.size, glyphPx: box.laid.size, textRect: box.laid.rect, wrap: cjk ? 'char' : 'word',
+      breaks: cjk ? undefined : midWordBreaks(text, box.laid.lines) });
+    report?.push(entry);
+  }
+  // Tiles handle long strips and wide scans under the same pool budget. No await while borrowed.
+  const tileW = Math.min(W, 4096), tileH = Math.min(16384, Math.floor(PIXEL_BUDGET / (4 * tileW)));
+  for (let y = 0; y < H; y += tileH) for (let x = 0; x < W; x += tileW) {
+    const w = Math.min(tileW, W - x), h = Math.min(tileH, H - y);
+    const visible = commands.filter((command) => intersects(command.bounds, [x - 1, y - 1, x + w + 1, y + h + 1]));
+    if (!visible.length) continue;
+    const ctx = canvasFor(w, h).getContext('2d');
+    ctx.translate(-x, -y);
+    for (const command of visible) command.draw(ctx);
+    const data = ctx.getImageData(0, 0, w, h).data;
+    blend(page, W, H, Buffer.from(data.buffer, data.byteOffset, data.byteLength), w, h, x, y);
+    await yieldRegion();
+  }
+  const output = sharp(page, { raw: { width: W, height: H, channels: 3 } });
+  const buffer = await (format === 'png' ? output.png() : format === 'webp' ? output.webp({ quality: 88 }) : output.jpeg({ quality: 88, mozjpeg: true })).toBuffer();
+  return { buffer, contentType: `image/${format}` };
+}
+
+/**
+ * Line breaks inside a word of `text`, found by matching the laid lines' words back to the text's words, and how many
+ * of them draw no hyphen at the line's end. A word may be broken across several lines (fix-b2a). Counts toward the unsafe
+ * side: a line end that matches nothing, or a break right after the word's own hyphen, counts as a bare break.
+ */
+export function midWordBreaks(text: string, lines: string[]): { midWord: number; bare: number } {
+  const words = text.trim().split(/\s+/u).filter(Boolean);
+  let midWord = 0, bare = 0, w = 0, offset = 0;
+  for (const [n, line] of lines.entries()) {
+    const parts = line.split(' ').filter(Boolean);
+    for (const [j, part] of parts.entries()) {
+      const rest = words[w]?.slice(offset) ?? '', end = j === parts.length - 1 && n < lines.length - 1;
+      if (part === rest) { w++; offset = 0; continue; }
+      // A drawn hyphen is one the word does not have at this point.
+      const hyphen = part.endsWith('-') && !rest.startsWith(part) && rest.startsWith(part.slice(0, -1));
+      const piece = hyphen ? part.slice(0, -1) : part;
+      if (piece && piece.length < rest.length && rest.startsWith(piece)) {
+        offset += piece.length;
+        midWord++; if (!hyphen || !end) bare++;
+        continue;
+      }
+      if (end) { midWord++; bare++; }
+      w++; offset = 0;
+    }
+  }
+  return { midWord, bare };
+}
+
+/** The parts of `rect` outside `own`: up to four strips (left, right, above, below). */
+function outside(rect: Region['box'], own: Region['box']): Region['box'][] {
+  const [l, t, r, b] = rect, top = Math.max(t, own[1]), bottom = Math.min(b, own[3]);
+  return ([[l, t, r, Math.min(b, own[1])], [l, Math.max(t, own[3]), r, b],
+    [l, top, Math.min(r, own[0]), bottom], [Math.max(l, own[2]), top, r, bottom]] as Region['box'][])
+    .filter((p) => p[2] > p[0] && p[3] > p[1]);
+}
+
+/** Crop a caption's own mask without the bubble-only erosion in maskOf. */
+function captionArea(shape: Uint8Array, W: number, H: number): Area | null {
+  let x0 = W, y0 = H, x1 = 0, y1 = 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (shape[y * W + x]) {
+    x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x + 1); y1 = Math.max(y1, y + 1);
+  }
+  if (x1 <= x0 || y1 <= y0) return null;
+  const w = x1 - x0, h = y1 - y0, inside = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) inside.set(shape.subarray((y0 + y) * W + x0, (y0 + y) * W + x1), y * w);
+  return { kind: 'mask', x0, y0, w, h, inside };
 }
 
 /** Pastes a caption's cleanup patch (PNG, alpha = the lettering's mask). False when it is not a usable patch. */
