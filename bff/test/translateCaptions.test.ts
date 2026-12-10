@@ -230,3 +230,31 @@ test('canvas captions keep JPEG and WebP page formats and dimensions', async () 
     assert.deepEqual([meta.format, meta.width, meta.height], [format, W, H]);
   }
 });
+
+// I5 (review-1): a caption's own source area is always available to it. Neighbours count only against growth, and boxes
+// that merely touch (at a decimal edge, which normalizeBox rounds outward) are not an overlap.
+async function patchFor(r: Region, shade = 128): Promise<Patch> {
+  const x = Math.floor(r.box[0]), y = Math.floor(r.box[1]), w = Math.ceil(r.box[2]) - x, h = Math.ceil(r.box[3]) - y;
+  const png = await sharp({ create: { width: w, height: h, channels: 3, background: { r: shade, g: shade, b: shade } } }).png().toBuffer();
+  return { regionId: r.vision!.id, x, y, w, h, png };
+}
+test('stacked captions touching at a decimal edge are both lettered on the art', async () => {
+  const a = caption([100, 100, 500, 150.5], 'THE NEXT DAY', 'a'), b = caption([100, 150.5, 500, 201], 'AT THE SCHOOL', 'b');
+  const { report } = await draw([a, b], [await patchFor(a), await patchFor(b)]);
+  assert.deepEqual(report.map((r) => [r.text, r.outcome]), [['THE NEXT DAY', 'art'], ['AT THE SCHOOL', 'art']]);
+  assert.ok(!intersects(report[0].textRect!, report[1].textRect!));
+});
+test('stacked captions with integer edges and a 2 px gap are both lettered on the art', async () => {
+  const a = caption([100, 100, 500, 150], 'THE NEXT DAY', 'a'), b = caption([100, 152, 500, 202], 'AT THE SCHOOL', 'b');
+  const { report } = await draw([a, b], [await patchFor(a), await patchFor(b)]);
+  assert.deepEqual(report.map((r) => r.outcome), ['art', 'art']);
+});
+test('a caption overlapped at one corner by a sound effect is lettered on the art inside its own area', async () => {
+  const r = caption([100, 100, 500, 200], 'THE NEXT DAY', 'a');
+  const sfx: Region = { ...caption([480, 180, 560, 260], 'BAM', 's'), source: 'ドン' };
+  sfx.vision!.cls = 'sfx';
+  const { report } = await draw([r, sfx], [await patchFor(r)]);
+  assert.deepEqual(report.map((e) => [e.text, e.outcome]), [['THE NEXT DAY', 'art']]);
+  const rect = report[0].textRect!;
+  assert.ok(rect[0] >= 100 - 1e-6 && rect[2] <= 500 + 1e-6 && rect[1] >= 100 - 1e-6 && rect[3] <= 200 + 1e-6, `${rect} inside its own area`);
+});

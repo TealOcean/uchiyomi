@@ -540,9 +540,10 @@ export function areaBounds(area: Area): Laid['rect'] {
 export function* freeArea(area: Area, vertical: boolean, obstacles: Laid['rect'][], W: number, H: number,
   fits: (area: Area) => boolean, step = 8, requiredWidth?: number): Generator<Area> {
   const box = areaBounds(area);
-  // A source area outside the page or intersecting a neighbour cannot safely hold lettering.
-  if (box[0] < 0 || box[1] < 0 || box[2] > W || box[3] > H || obstacles.some((b) => intersects(box, b))) return;
-  let limit = Math.floor(Math.min(box[0], W - box[2]));
+  // A source area outside the page cannot safely hold lettering. Its own area is always available otherwise (I5): an
+  // obstacle that overlaps it only stops growth; the caller checks the laid text against drawn lettering.
+  if (box[0] < 0 || box[1] < 0 || box[2] > W || box[3] > H) return;
+  let limit = obstacles.some((b) => intersects(box, b)) ? 0 : Math.floor(Math.min(box[0], W - box[2]));
   for (const b of obstacles) {
     if (b[1] >= box[3] || b[3] <= box[1]) continue;
     if (b[2] <= box[0]) limit = Math.min(limit, Math.floor(box[0] - b[2]));
@@ -593,21 +594,76 @@ export function captionBox(text: string, anchor: Laid['rect'], obstacles: Laid['
   if (chosen.laid.fits) return chosen;
   const areaOf = (b: Laid['rect']) => (b[2] - b[0]) * (b[3] - b[1]), cap = Math.floor(W * H * 0.25);
   if (areaOf(room) > cap) for (let side = 0; side < 4; side++) room[side] = anchor[side];
-  const blocked = [false, false, false, false];
-  for (let growth = 0; ; growth = Math.max(1, growth * 2)) {
-    chosen = measure(room);
-    if (chosen.laid.fits || blocked.every(Boolean)) break;
-    for (let side = 0; side < 4; side++) {
-      if (blocked[side]) continue;
-      for (let step = Math.max(1, growth); ; step = Math.max(1, Math.floor(step / 2))) {
-        const next: Laid['rect'] = [...room]; next[side] += side < 2 ? -step : step;
-        if (next[0] < 0 || next[1] < 0 || next[2] > W || next[3] > H || areaOf(next) > cap || obstacles.some((b) => intersects(next, b))) {
-          if (step > 1) continue;
-          blocked[side] = true;
-        } else room[side] = next[side];
-        break;
+  const start: Laid['rect'] = [...room];
+  // Grows the given sides of `box` (doubling steps, each side until the page, the area cap or an obstacle) until the
+  // word-wrapped text fits or every side is blocked.
+  const grow = (box: Laid['rect'], sides: number[]) => {
+    const blocked = [0, 1, 2, 3].map((side) => !sides.includes(side));
+    for (let growth = 0; ; growth = Math.max(1, growth * 2)) {
+      const result = measure(box);
+      if (result.laid.fits || blocked.every(Boolean)) return result;
+      for (let side = 0; side < 4; side++) {
+        if (blocked[side]) continue;
+        for (let step = Math.max(1, growth); ; step = Math.max(1, Math.floor(step / 2))) {
+          const next: Laid['rect'] = [...box]; next[side] += side < 2 ? -step : step;
+          if (next[0] < 0 || next[1] < 0 || next[2] > W || next[3] > H || areaOf(next) > cap || obstacles.some((b) => intersects(next, b))) {
+            if (step > 1) continue;
+            blocked[side] = true;
+          } else box[side] = next[side];
+          break;
+        }
       }
     }
+  };
+  chosen = grow(room, [0, 1, 2, 3]);
+  if (chosen.laid.fits) return measure(chosen.area, false, true);
+  // M3: growing every side can spend the area cap on height. Before any break inside a word, widen the starting box
+  // sideways only (same page, cap and obstacle limits); the box still covers its source.
+  const wide = grow([...start], [0, 2]);
+  if (wide.laid.fits) return measure(wide.area, false, true);
+  // Emergency: break inside words, each break drawing a hyphen, in the fewest lines that fill the grown box's width.
+  if (o.cjk) return measure(room, true);
+  return { area: chosen.area, inner: chosen.inner, laid: hyphenWrap(text, chosen.inner, o) };
+}
+
+/**
+ * Emergency layout at the floor size: greedy filling (the fewest lines for the width), breaking a word only when it is
+ * wider than a whole line, after at least two letters and before at least two, each broken line ending in a hyphen.
+ */
+function hyphenWrap(text: string, inner: Laid['rect'], o: LayoutOpts): Laid {
+  const faces = families(o.font), measurements = o.measurements ?? new Map(), size = o.floor, padding = 1;
+  const width = (s: string) => metrics(s, size, faces, measurements).width + 2 * padding;
+  const room = inner[2] - inner[0];
+  const lines: string[] = [];
+  let line = '', broken = false;
+  for (let word of text.trim().split(/\s+/u).filter(Boolean)) {
+    const joined = line ? `${line} ${word}` : word;
+    if (width(joined) <= room) { line = joined; continue; }
+    if (line && width(word) <= room) { lines.push(line); line = word; continue; }
+    // The word is wider than a line: fill the current line's remainder (or a fresh line) with its longest prefix.
+    while (width(line ? `${line} ${word}` : word) > room) {
+      const chars = [...word];
+      let cut = 0;
+      for (let k = 2; k <= chars.length - 2; k++) {
+        const head = chars.slice(0, k).join('') + '-';
+        if (width(line ? `${line} ${head}` : head) <= room) cut = k; else break;
+      }
+      if (!cut) {
+        if (line) { lines.push(line); line = ''; continue; }
+        if (chars.length < 4) break; // Too short to break: it overflows the line whole.
+        cut = 2; // Narrower than two letters and a hyphen: overflow, still hyphenated.
+      }
+      const head = chars.slice(0, cut).join('') + '-';
+      lines.push(line ? `${line} ${head}` : head); line = ''; broken = true; word = chars.slice(cut).join('');
+    }
+    line = line ? `${line} ${word}` : word;
   }
-  return chosen.laid.fits ? measure(room, false, true) : measure(room, true);
+  if (line) lines.push(line);
+  const ms = lines.map((l) => metrics(l, size, faces, measurements));
+  const ascent = Math.max(...ms.map((m) => m.ascent)), descent = Math.max(...ms.map((m) => m.descent));
+  const lineHeight = Math.ceil(Math.max(size * 1.2, ascent + descent + 2 * padding));
+  const w = Math.max(...ms.map((m) => m.width + 2 * padding)), h = ascent + descent + 2 * padding + (lines.length - 1) * lineHeight;
+  const cx = (inner[0] + inner[2]) / 2, cy = (inner[1] + inner[3]) / 2;
+  return { size, lines, lineHeight, width: w, height: h, fits: w <= room + 1e-6 && h <= inner[3] - inner[1] + 1e-6,
+    hyphenated: broken, rect: [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2] };
 }

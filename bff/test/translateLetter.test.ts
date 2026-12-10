@@ -319,3 +319,23 @@ test('a block that overflows when centred fits off centre, every line inside the
   const points = ink(c); assert.ok(points.length > 50);
   for (const [x, y] of points) assert.equal(inside[y * w + x], 1, `ink outside mask at ${x},${y}`);
 });
+
+// M3 (review-1): the emergency box fills its width in the fewest lines, and a break inside a word draws a hyphen.
+test('an emergency caption box breaks a word too long for any box in the fewest lines, with hyphens', () => {
+  const word = 'SUPERCALIFRAGILISTICEXPIALIDOCIOUSSUPERCALIFRAGILISTIC';
+  for (const floor of [18, 21]) {
+    const box = letter.captionBox(word, [100, 100, 160, 130], [], 600, 800, { ...opts, floor });
+    assert.ok(box.laid.lines.length <= 2, `${floor} px: ${box.laid.lines.length} lines`);
+    assert.equal(box.laid.lines.join('').replace(/-/g, ''), word);
+    for (const line of box.laid.lines.slice(0, -1)) assert.ok(line.endsWith('-'), `${floor} px: a broken line ends with a hyphen`);
+    assert.ok(box.laid.width <= box.inner[2] - box.inner[0] + 1e-6);
+  }
+});
+test('a short multi-word text in a narrow box widens the box rather than break inside a word', () => {
+  // A tall narrow source on a short page: growing every side reaches the area cap before the box is wide enough.
+  const text = 'WONDERFUL EXTRAORDINARY';
+  const box = letter.captionBox(text, [280, 100, 300, 300], [], 600, 400, { ...opts, floor: 21 });
+  assert.deepEqual(box.laid.lines.flatMap((line) => line.split(' ')), text.split(' '));
+  assert.ok(box.laid.fits);
+  assert.ok(box.area[0] <= 280 && box.area[1] <= 100 && box.area[2] >= 300 && box.area[3] >= 300, 'the box still covers its source');
+});

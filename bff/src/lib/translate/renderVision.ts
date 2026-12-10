@@ -229,7 +229,10 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     const opts: LayoutOpts = { measurements, font: faces, start, max: 1.5 * start, floor, cjk, tilt: v.tilt,
       outline: (size) => captionStyle(v.fill, v.outline, size, dark).outlineWidth };
     const entry = entryFor(r, text, dark);
-    const obstacles = [...regions.filter((other) => other !== r).map((other) => normalizeBox(other.box, W, H)), ...drawn];
+    // Touching boxes are not an overlap (I5): normalizeBox rounds decimal edges outward, so every obstacle gives up 1 px.
+    const inset = (b: Region['box']): Region['box'] => [b[0] + 1, b[1] + 1, b[2] - 1, b[3] - 1];
+    const others = regions.filter((other) => other !== r).map((other) => inset(normalizeBox(other.box, W, H)));
+    const lettered = drawn.map(inset), obstacles = [...others, ...lettered];
     let best: { laid: Laid; area: Area; rect: Region['box'] } | undefined;
     if (pasted) {
       const shape = decodeRle(v.shape, W, H);
@@ -237,9 +240,14 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
       const bounds = area && areaBounds(area);
       const needed = vertical && bounds ? layout(text, { kind: 'rect', box: [0, 0, W, bounds[3] - bounds[1]] },
         { ...opts, max: start, floor: start }).width : undefined;
+      // The caption's own area is always available (I5): neighbours count only against the text's part outside it, and
+      // drawn lettering counts everywhere.
+      const own = area && areaBounds(area);
+      const clashes = (rect: Region['box']) => lettered.some((b) => intersects(rect, b)) || !!own && outside(rect, own)
+        .some((part) => others.some((b) => intersects(part, b)));
       if (area) for (const free of freeArea(area, vertical, obstacles, W, H, () => !!best && best.laid.size >= start, 8, needed)) {
         const laid = layout(text, free, opts), rect = rotatedBounds(laid.rect, v.tilt);
-        if (!laid.fits || rect[0] < 0 || rect[1] < 0 || rect[2] > W || rect[3] > H || obstacles.some((b) => intersects(rect, b))) continue;
+        if (!laid.fits || rect[0] < 0 || rect[1] < 0 || rect[2] > W || rect[3] > H || clashes(rect)) continue;
         if (!best || laid.size > best.laid.size) best = { laid, area: free, rect };
       }
     }
@@ -268,7 +276,8 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     } });
     drawn.push(box.area, box.laid.rect);
     Object.assign(entry, { dark, paint: box.area, room: [box.inner[2] - box.inner[0], box.inner[3] - box.inner[1]],
-      size: box.laid.size, glyphPx: box.laid.size, textRect: box.laid.rect, wrap: cjk ? 'char' : 'word' });
+      size: box.laid.size, glyphPx: box.laid.size, textRect: box.laid.rect, wrap: cjk ? 'char' : 'word',
+      breaks: cjk ? undefined : midWordBreaks(text, box.laid.lines) });
     report?.push(entry);
   }
   // Tiles handle long strips and wide scans under the same pool budget. No await while borrowed.
@@ -291,22 +300,38 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
 
 /**
  * Line breaks inside a word of `text`, found by matching the laid lines' words back to the text's words, and how many
- * of them draw no hyphen at the line's end. Counts toward the unsafe side: any line word that is not a whole text word
- * counts as a break.
+ * of them draw no hyphen at the line's end. A word may be broken across several lines (fix-b2a). Counts toward the unsafe
+ * side: a line end that matches nothing, or a break right after the word's own hyphen, counts as a bare break.
  */
 export function midWordBreaks(text: string, lines: string[]): { midWord: number; bare: number } {
   const words = text.trim().split(/\s+/u).filter(Boolean);
-  let midWord = 0, bare = 0, i = 0;
+  let midWord = 0, bare = 0, w = 0, offset = 0;
   for (const [n, line] of lines.entries()) {
     const parts = line.split(' ').filter(Boolean);
-    const last = parts.at(-1);
-    i += parts.length - 1;
-    if (last === undefined || n === lines.length - 1) continue;
-    if (last === words[i]) { i++; continue; }
-    midWord++;
-    if (!last.endsWith('-') || words[i]?.startsWith(last)) bare++;
+    for (const [j, part] of parts.entries()) {
+      const rest = words[w]?.slice(offset) ?? '', end = j === parts.length - 1 && n < lines.length - 1;
+      if (part === rest) { w++; offset = 0; continue; }
+      // A drawn hyphen is one the word does not have at this point.
+      const hyphen = part.endsWith('-') && !rest.startsWith(part) && rest.startsWith(part.slice(0, -1));
+      const piece = hyphen ? part.slice(0, -1) : part;
+      if (piece && piece.length < rest.length && rest.startsWith(piece)) {
+        offset += piece.length;
+        midWord++; if (!hyphen || !end) bare++;
+        continue;
+      }
+      if (end) { midWord++; bare++; }
+      w++; offset = 0;
+    }
   }
   return { midWord, bare };
+}
+
+/** The parts of `rect` outside `own`: up to four strips (left, right, above, below). */
+function outside(rect: Region['box'], own: Region['box']): Region['box'][] {
+  const [l, t, r, b] = rect, top = Math.max(t, own[1]), bottom = Math.min(b, own[3]);
+  return ([[l, t, r, Math.min(b, own[1])], [l, Math.max(t, own[3]), r, b],
+    [l, top, Math.min(r, own[0]), bottom], [Math.max(l, own[2]), top, r, bottom]] as Region['box'][])
+    .filter((p) => p[2] > p[0] && p[3] > p[1]);
 }
 
 /** Crop a caption's own mask without the bubble-only erosion in maskOf. */

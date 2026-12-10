@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import sharp from 'sharp';
 import * as renderer from '../src/lib/translate/render';
-import { BUBBLE_FLOOR_SCALE, renderVisionPage, TIGHT_MARGIN } from '../src/lib/translate/renderVision';
+import { midWordBreaks, renderVisionPage, TIGHT_MARGIN } from '../src/lib/translate/renderVision';
 import { layout } from '../src/lib/translate/letter';
 import { letteringFamilies, resetLetteringFontsForTest } from '../src/lib/translate/fonts';
 import type { Patch, Rle } from '../src/lib/translate/vision';
@@ -330,13 +330,12 @@ test('render version invalidates the previous helper-page images', () => {
   assert.equal(renderer.RENDER_VERSION, 5);
 });
 
-// Option 3 (owner, 2026-12-09): before boxing, bubble text may shrink to BUBBLE_FLOOR_SCALE of the page floor. On a
-// 1400×1400 page the floor is 21 px, so bubbles may go to 18 px; a longer text that fits nowhere at 18 px still boxes.
-test('bubble text shrinks below the page floor to the bubble floor before boxing', async () => {
+// Option 3 (owner, 2026-12-09): before boxing, bubble text may shrink below the page floor to BUBBLE_FLOOR_SCALE of it.
+// On a 1400×1400 page the floor is 21 px and the bubble floor 18 px (the 640×400 suites clamp both to 12 and hide it).
+// The 16-word text fits this oval only below 21 px: it must lay out at 18–20 px, where a 1.0 scale boxes it (fix-b2a).
+test('a bubble that fits only below the page floor lays out at 18-20 px instead of boxing', async () => {
   const PW = 1400, PH = 1400, cx = 700, cy = 700, rx = 80, ry = 95;
-  const floor = renderer.sizeFloor(PW, PH), bubbleFloor = Math.max(12, Math.round(BUBBLE_FLOOR_SCALE * floor));
-  assert.equal(floor, 21);
-  assert.equal(bubbleFloor, 18);
+  assert.equal(renderer.sizeFloor(PW, PH), 21);
   const oval = (x: number, y: number) => ((x + 0.5 - cx) / rx) ** 2 + ((y + 0.5 - cy) / ry) ** 2 < 1;
   const rle = (f: (x: number, y: number) => boolean): Rle => { const counts: number[] = []; let run = 0, cur = false;
     for (let y = 0; y < PH; y++) for (let x = 0; x < PW; x++) { const v = f(x, y); if (v !== cur) { counts.push(run); run = 0; cur = v; } run++; }
@@ -344,18 +343,17 @@ test('bubble text shrinks below the page floor to the bubble floor before boxing
   const block: Box = [670, 640, 730, 760];
   const bytes = await sharp({ create: { width: PW, height: PH, channels: 3, background: 'white' } }).png().toBuffer();
   const words = 'the doctor said we would need to wait until morning before anyone could see him again so please stay here with me tonight'.split(' ');
-  const outcomes: { n: number; outcome: string; size: number }[] = [];
-  for (const n of [8, 10, 12, 14, 16, 18, 20, 24]) {
+  const run = async (n: number) => {
     const report: renderer.GroupReport[] = [];
     await renderVisionPage(bytes, [{ box: block, text: words.slice(0, n).join(' '), source: 'あいうえおかきくけこさしすせそ', letter: 25,
       vision: { id: 'b', cls: 'bubble', shape: rle(oval), ink: rle((x, y) => within(x, y, block)), blocks: [block], fill: [0, 0, 0], outline: null, tilt: 0 } }],
     [], 'en', FONT_DIR, report);
-    outcomes.push({ n, outcome: report[0].outcome, size: report[0].size! });
-  }
-  const laidOut = outcomes.filter((o) => o.outcome !== 'boxed');
-  for (const o of laidOut) assert.ok(o.size >= bubbleFloor - 0.01, `${o.n} words laid out at ${o.size}, below ${bubbleFloor}`);
-  assert.ok(laidOut.some((o) => o.size < floor), `no bubble used the room below the ${floor} px floor: ${JSON.stringify(outcomes)}`);
-  assert.ok(outcomes.some((o) => o.outcome === 'boxed'), `the longest text should still box: ${JSON.stringify(outcomes)}`);
+    return report[0];
+  };
+  const below = await run(16);
+  assert.equal(below.outcome, 'scaled', `16 words: ${below.outcome} at ${below.size}`);
+  assert.ok(below.size! >= 18 && below.size! <= 20, `16 words laid out at ${below.size}, not 18-20 px`);
+  assert.equal((await run(24)).outcome, 'boxed', 'a text that fits nowhere at 18 px still boxes');
 });
 
 // fix-b1d (The-Boss): an off-centre layout stays in its own shape, never in a touching neighbour's.
@@ -379,4 +377,14 @@ test('an off-centre bubble layout stays inside its own shape next to a touching 
     const k = (y * W + x) * 3;
     if (Math.abs(pixels[k] - before[k]) > 80 && within(x, y, [r[0], r[1], r[2], r[3]])) assert.fail(`left text drew in the right bubble at ${x},${y}`);
   }
+});
+
+// fix-b2a: the count follows a word broken across several lines, and a word's tail that ends a line is not a break.
+test('mid-word break count follows a word broken across lines', () => {
+  assert.deepEqual(midWordBreaks('HEY, YOU', ['HE-', 'Y,', 'YOU']), { midWord: 1, bare: 0 });
+  assert.deepEqual(midWordBreaks('WONDERFUL', ['WO-', 'ND-', 'ERFUL']), { midWord: 2, bare: 0 });
+  assert.deepEqual(midWordBreaks('SO EXTRAORDINARY NOW', ['SO EXTRA-', 'ORDINARY NOW']), { midWord: 1, bare: 0 });
+  assert.deepEqual(midWordBreaks('WONDERFUL DAY', ['WOND', 'ERFUL DAY']), { midWord: 1, bare: 1 });
+  assert.deepEqual(midWordBreaks('UH-HUH OK', ['UH-', 'HUH OK']), { midWord: 1, bare: 1 }, 'a break after the word\'s own hyphen counts as bare (unsafe side)');
+  assert.deepEqual(midWordBreaks('HELLO THERE', ['HELLO', 'THERE']), { midWord: 0, bare: 0 });
 });
