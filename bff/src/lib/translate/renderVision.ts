@@ -9,7 +9,8 @@ import type { Patch, Rle } from './vision';
  * Translated pages drawn from the page-vision helper's regions (workstream D; the regions come from pagesVision.ts).
  * The minimum to go live before caption lettering (workstream E):
  *
- * - a bubble: its lettering (`ink`) is erased to the bubble's own background, inside its `shape` only, and the English
+ * - a bubble: its lettering (`ink`, and everything inside its text blocks' boxes widened by BLOCK_PAD) is erased to
+ *   the bubble's own background, inside its `shape` only, and the English
  *   is set inside the shape with render.ts's rooms and text fitting. No flood fill: the shape is the helper's mask. A
  *   translation that fits nowhere in the shape at the size floor goes in today's caption box instead;
  * - a caption with a cleanup patch: the patch is pasted, then the English goes in today's plain caption box;
@@ -19,6 +20,9 @@ import type { Patch, Rle } from './vision';
  * The helper's `fill`, `outline` and `tilt` are kept on the stored region for workstream E's lettering; this module
  * does not draw with them. Text colour follows the background, as render.ts does.
  */
+
+/** Pixels a bubble's text-block boxes are widened by before they are erased (see renderVisionPage). */
+export const BLOCK_PAD = 3;
 
 const lum = (r: number, g: number, b: number) => 0.299 * r + 0.587 * g + 0.114 * b;
 
@@ -151,8 +155,15 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
       if (t.fits && (!best || t.size > best.t.size || (t.size === best.t.size && w * h > best.w * best.h))) best = { area, t, w, h };
     }
     if (!best) { later(r, true); continue; }
-    if (ink) for (let k = 0; k < W * H; k++) {
-      if (shape[k] && ink[k]) { page[k * 3] = bg[0]; page[k * 3 + 1] = bg[1]; page[k * 3 + 2] = bg[2]; }
+    // The ink mask can miss lettering the helper read: a whole column, when a sound-effect box elsewhere on the page clips
+    // it (the helper keeps sound effects out of the ink), or a mask that comes out thin. Inside the bubble, the text
+    // blocks' own boxes are erased too (owner, 2026-12-09), widened by only BLOCK_PAD so art beside the text survives.
+    const erase = (k: number) => { page[k * 3] = bg[0]; page[k * 3 + 1] = bg[1]; page[k * 3 + 2] = bg[2]; };
+    if (ink) for (let k = 0; k < W * H; k++) if (shape[k] && ink[k]) erase(k);
+    for (const b of v.blocks) {
+      const x0 = Math.max(0, Math.floor(b[0]) - BLOCK_PAD), y0 = Math.max(0, Math.floor(b[1]) - BLOCK_PAD);
+      const x1 = Math.min(W, Math.ceil(b[2]) + BLOCK_PAD), y1 = Math.min(H, Math.ceil(b[3]) + BLOCK_PAD);
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (shape[y * W + x]) erase(y * W + x);
     }
     const { area, t } = best;
     const left = area[0] + Math.round((area[2] - area[0] - t.info.width) / 2);

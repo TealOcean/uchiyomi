@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import sharp from 'sharp';
 import { renderPage, type GroupReport, type Region } from '../src/lib/translate/render';
-import { drawTranslated, renderVisionPage } from '../src/lib/translate/renderVision';
+import { BLOCK_PAD, drawTranslated, renderVisionPage } from '../src/lib/translate/renderVision';
 import type { Patch, Rle, VisionData } from '../src/lib/translate/vision';
 
 const W = 400, H = 300;
@@ -88,10 +88,33 @@ test('dialogue: its lettering is erased to the bubble\'s background and the Engl
     if (underText) { if (after[i] < 100) textInk++; continue; }
     // Not under the English: lettering is now the bubble's white; everything else (the dots) is as drawn.
     if (inInk(x, y)) assert.equal(after[i], 255, `ink pixel ${x},${y} not erased`);
-    else assert.ok(!changed, `pixel ${x},${y} in the shape but not the ink was painted (a flood fill or box)`);
+    else if (!onBars(x, y, BLOCK_PAD)) assert.ok(!changed, `pixel ${x},${y} in the shape but not the ink or a text block was painted (a flood fill or box)`);
   }
   assert.ok(textInk > 20, `text ink ${textInk}`);
   assert.ok(inShape(rect![0], rect![1]) && inShape(rect![2] - 1, rect![3] - 1), 'the text sits inside the shape');
+});
+
+test('lettering the ink mask missed inside a text block is erased too (a clipped column comes out the same)', async () => {
+  // The helper's ink covers only the first bar, as when a sound-effect box elsewhere clips a column out of it.
+  const before = await encode(pageRaw({ bubble: true }));
+  const whole = await renderVisionPage(before, [region({ vision: vision('bubble') })], [], 'en', FONTS);
+  const clipped = await renderVisionPage(before, [region({ vision: vision('bubble', { ink: rle((x, y) => inBox(x, y, BARS[0], 3)) }) })], [], 'en', FONTS);
+  assert.equal(differing(await rawOf(clipped.buffer), await rawOf(whole.buffer)), 0, 'the page with the clipped ink differs from the whole one');
+});
+
+test('art in the bubble beside the text survives the text-block erase', async () => {
+  // A small drawn mark (a heart, sweat drops) inside the shape, just clear of the padded text blocks.
+  const mark = (x: number, y: number) => x >= 272 && x < 284 && y >= 140 && y < 152;
+  const raw = pageRaw({ bubble: true });
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (mark(x, y)) { const i = (y * W + x) * 3; raw[i] = 40; raw[i + 1] = 40; raw[i + 2] = 40; }
+  assert.ok(inShape(272, 140) && inShape(283, 151) && !onBars(272, 140, BLOCK_PAD), 'the mark is in the shape and clear of the blocks');
+  const report: GroupReport[] = [];
+  const out = await rawOf((await renderVisionPage(await encode(raw), [region({ text: 'Hi', vision: vision('bubble') })], [], 'en', FONTS, report)).buffer);
+  const rect = report[0].textRect!;
+  let kept = 0, total = 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (mark(x, y) && !inBox(x, y, rect)) { total++; if (out[(y * W + x) * 3] === 40) kept++; }
+  assert.ok(total > 50, `the mark is mostly clear of the English (${total} px)`);
+  assert.equal(kept, total, 'pixels of the mark were erased');
 });
 
 test('a bubble without a translation is left as drawn', async () => {

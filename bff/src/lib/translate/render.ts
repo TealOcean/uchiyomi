@@ -20,8 +20,9 @@ import type { VisionData } from './vision';
  * Bumped when the drawing changes: it is part of a translated page's image-cache key (routes/images.ts), so a copy drawn
  * by an older version is not served as current. The translations themselves are kept (pages.ts PIPELINE_VERSION).
  * 3: rooms chosen before painting, non-bubble shapes refused, rooms grown from the text, tighter grouping, size floor.
+ * 4: helper bubbles also erase their text blocks' boxes, so lettering the ink mask missed doesn't show under the English.
  */
-export const RENDER_VERSION = 3;
+export const RENDER_VERSION = 4;
 
 export interface Region {
   box: [number, number, number, number];
