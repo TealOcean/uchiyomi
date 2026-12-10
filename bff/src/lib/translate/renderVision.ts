@@ -24,6 +24,38 @@ export const BLOCK_PAD = 3;
 export const BUBBLE_FLOOR_SCALE = 0.85;
 /** A bubble's fallback inner margin in px, used only when its 6% margin cannot hold the text (fix-b1c). */
 export const TIGHT_MARGIN = 2;
+/**
+ * Before a bubble is boxed, its letters may cross the outline by this many px (owner, 2026-12-10: "Go with 6 px"): 6 px
+ * on a 1400×2000 page, in proportion elsewhere. Those letters get a bubble-coloured stroke so they read over the line.
+ */
+export const outlineOverlap = (floor: number) => Math.max(2, Math.round(0.3 * floor));
+
+/** The union of every region's shape, filled run by run from the RLE (row-major, odd runs set), never pixel by pixel. */
+function shapesOf(regions: Region[], W: number, H: number): Uint8Array {
+  const out = new Uint8Array(W * H);
+  for (const r of regions) {
+    const m = r.vision?.shape;
+    // The same validity rule as decodeRle: a shape it would refuse is not drawn, so it is no obstacle either.
+    if (!m || m.size[0] !== H || m.size[1] !== W || !m.counts.every((n) => Number.isInteger(n) && n >= 0)
+      || m.counts.reduce((a, n) => a + n, 0) !== out.length) continue;
+    for (let i = 0, k = 0; i < m.counts.length; k += m.counts[i], i++) if (i % 2) out.fill(1, k, k + m.counts[i]);
+  }
+  return out;
+}
+
+/** `shape` grown by `d` px (a square), never into a pixel `blocked` says belongs to another region's shape. */
+function dilate(shape: Uint8Array, W: number, H: number, d: number, blocked: Uint8Array, [x0, y0, x1, y1]: Region['box']): Uint8Array {
+  // [x0, y0, x1, y1]: the shape's bounds, inclusive; every loop stays within them grown by d.
+  const out = new Uint8Array(W * H), row = new Uint8Array(W * H);
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (shape[y * W + x])
+    for (let u = Math.max(0, x - d); u <= Math.min(W - 1, x + d); u++) row[y * W + u] = 1;
+  for (let y = y0; y <= y1; y++) for (let x = Math.max(0, x0 - d); x <= Math.min(W - 1, x1 + d); x++) if (row[y * W + x])
+    for (let v = Math.max(0, y - d); v <= Math.min(H - 1, y + d); v++) out[v * W + x] = 1;
+  for (let y = Math.max(0, y0 - d); y <= Math.min(H - 1, y1 + d); y++) for (let x = Math.max(0, x0 - d); x <= Math.min(W - 1, x1 + d); x++) {
+    const k = y * W + x; if (out[k] && blocked[k] && !shape[k]) out[k] = 0;
+  }
+  return out;
+}
 
 const lum = (r: number, g: number, b: number) => 0.299 * r + 0.587 * g + 0.114 * b;
 
@@ -50,9 +82,11 @@ function histMedian(h: Uint32Array, n: number): number {
 
 /** Square erosion keeps text away from every edge and hole, by 6% of the shorter dimension (at least 2px), or by
  * `fixed` px when given. */
-function maskOf(shape: Uint8Array, W: number, H: number, fixed?: number): Mask | null {
+function maskOf(shape: Uint8Array, W: number, H: number, fixed?: number, within?: Region['box']): Mask | null {
+  // `within`: the caller knows every set pixel lies in this box, so the bounds scan skips the rest of the page.
+  const [sx0, sy0, sx1, sy1] = within ?? [0, 0, W - 1, H - 1];
   let x0 = W, y0 = H, x1 = -1, y1 = -1;
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+  for (let y = Math.max(0, sy0); y <= Math.min(H - 1, sy1); y++) for (let x = Math.max(0, sx0); x <= Math.min(W - 1, sx1); x++) {
     if (!shape[y * W + x]) continue;
     if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
   }
@@ -109,6 +143,7 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
   const format = meta.format === 'png' ? 'png' : meta.format === 'webp' ? 'webp' : 'jpeg';
   const page = await sharp(bytes).removeAlpha().toColourspace('srgb').raw().toBuffer();
   const floor = sizeFloor(W, H);
+  let blocked: Uint8Array | undefined;
   const measurements: Measurements = new Map();
   const cjk = fontFor(lang) === FONTS.cjk;
   // Chosen per text: a text with letters the bundled face lacks letters wholly in Comic Neue (I3).
@@ -118,7 +153,8 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
   const primaryOf = (faces: string): string => JSON.parse(faces.split(', ')[0]);
   const bubbles: { laid: Laid; style: Style; font: string; entry: GroupReport }[] = [];
   const captions: { r: Region; pasted: boolean; patch?: Patch }[] = [];
-  const boxes: { r: Region; text: string; dark: boolean; bg: [number, number, number]; opts: LayoutOpts; font: string; entry: GroupReport }[] = [];
+  // `free`: the source is already erased (a bubble's ink) or covered (a pasted patch), so the box need not cover it.
+  const boxes: { r: Region; text: string; dark: boolean; bg: [number, number, number]; opts: LayoutOpts; font: string; entry: GroupReport; free?: boolean }[] = [];
   const drawn: Region['box'][] = [];
   const entryFor = (r: Region, text: string, dark: boolean): GroupReport => ({
     n: 1, boxes: r.vision?.blocks ?? r.lines ?? [r.box], source: r.source, text, letter: r.letter, dark,
@@ -192,15 +228,27 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
       const near = tight && layout(text, { kind: 'mask', ...tight }, fitOpts);
       if (near && inShape(near) && (!laid || near.size > laid.size)) { laid = near; used = tight; }
     }
+    // Last try before a box: letters may cross the outline by outlineOverlap(floor) px, never into another region's shape.
+    let overlap = false;
+    if (mask && !laid?.fits) {
+      // Every region's shape, built once per page from the runs (no per-pixel pass); dilate skips the bubble's own.
+      blocked ??= shapesOf(regions, W, H);
+      const d = outlineOverlap(floor), b: Region['box'] = [mask.x0, mask.y0, mask.x0 + mask.w - 1, mask.y0 + mask.h - 1];
+      const wide = maskOf(dilate(shape, W, H, d, blocked, b), W, H, TIGHT_MARGIN, [b[0] - d, b[1] - d, b[2] + d, b[3] + d]);
+      const over = wide && layout(text, { kind: 'mask', ...wide }, fitOpts);
+      if (over && inShape(over)) { laid = over; used = wide; overlap = true; }
+    }
     if (used) entry.mask = { bounds: used.bounds,
       centroidInside: !!used.inside[(Math.round(used.cy) - used.y0) * used.w + Math.round(used.cx) - used.x0] };
-    if (!used || !laid?.fits) { boxes.push({ r, text, bg, dark, opts, font: dialogue, entry }); continue; }
+    if (!used || !laid?.fits) { boxes.push({ r, text, bg, dark, opts, font: dialogue, entry, free: true }); continue; }
     // Keep the helper's colour only with a luminance gap of at least 60/255.
     const fill: Style['fill'] = v.fill && Math.abs(lum(...v.fill) - lum(...bg)) >= 60 ? v.fill : dark ? [255, 255, 255] : [0, 0, 0];
     Object.assign(entry, { outcome: laid.size < start ? 'scaled' : 'fit', room: [used.bounds[2] - used.bounds[0], used.bounds[3] - used.bounds[1]],
       size: laid.size, glyphPx: laid.size, textRect: laid.rect, wrap: cjk ? 'char' : 'word',
       breaks: cjk ? undefined : midWordBreaks(text, laid.lines) });
-    bubbles.push({ laid, style: { fill, outline: v.outline ?? null, outlineWidth: outlineWidth(laid.size) }, font: dialogue, entry });
+    if (overlap) entry.overlap = true;
+    bubbles.push({ laid, style: overlap ? { fill, outline: v.outline ?? bg, outlineWidth: Math.max(outlineWidth(laid.size), 2, Math.round(0.12 * laid.size)) }
+      : { fill, outline: v.outline ?? null, outlineWidth: outlineWidth(laid.size) }, font: dialogue, entry });
   }
   // All bubble erasure precedes patch pasting; all patches precede canvas lettering.
   for (const c of captions) {
@@ -267,26 +315,30 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
       Object.assign(entry, { outcome: 'art', room: [room[2] - room[0], room[3] - room[1]], size: best.laid.size,
         glyphPx: best.laid.size, textRect: best.rect, wrap: cjk ? 'char' : 'word' });
       report?.push(entry);
-    } else boxes.push({ r, text, bg: bg.rgb, dark: bg.dark, opts, font: faces, entry });
+    } else boxes.push({ r, text, bg: bg.rgb, dark: bg.dark, opts, font: faces, entry, free: pasted });
   }
   // Fallback boxes are last; they grow around the source and avoid every earlier claim.
-  for (const { r, text, bg, dark, opts, font, entry } of boxes) {
+  // Box fills are painted first and every region's text after them, so no fill covers any letters (owner,
+  // 2026-12-10: lost text); a box's own text comes last.
+  const lettering = commands.splice(0), boxText: typeof commands = [];
+  for (const { r, text, bg, dark, opts, font, entry, free } of boxes) {
     await yieldRegion();
     const obstacles = [...regions.filter((other) => other !== r).map((other) => normalizeBox(other.box, W, H)), ...drawn];
-    const box = captionBox(text, normalizeBox(r.box, W, H), obstacles, W, H, opts);
+    const box = captionBox(text, normalizeBox(r.box, W, H), obstacles, W, H, opts, free);
     const [x0, y0, x1, y1] = box.area, radius = Math.round(Math.min(x1 - x0, y1 - y0) * 0.18);
-    commands.push({ bounds: [Math.min(x0, box.laid.rect[0]), Math.min(y0, box.laid.rect[1]),
-      Math.max(x1, box.laid.rect[2]), Math.max(y1, box.laid.rect[3])], draw: (ctx) => {
+    commands.push({ bounds: [x0, y0, x1, y1], draw: (ctx) => {
       ctx.fillStyle = `rgb(${bg.join(',')})`;
       ctx.beginPath(); ctx.roundRect(x0, y0, x1 - x0, y1 - y0, radius); ctx.fill();
-      drawLettering(ctx, box.laid, { fill: dark ? [255, 255, 255] : [0, 0, 0], outline: null, outlineWidth: 0 }, font, 0, measurements);
     } });
+    boxText.push({ bounds: box.laid.rect, draw: (ctx) =>
+      drawLettering(ctx, box.laid, { fill: dark ? [255, 255, 255] : [0, 0, 0], outline: null, outlineWidth: 0 }, font, 0, measurements) });
     drawn.push(box.area, box.laid.rect);
     Object.assign(entry, { dark, paint: box.area, room: [box.inner[2] - box.inner[0], box.inner[3] - box.inner[1]],
       size: box.laid.size, glyphPx: box.laid.size, textRect: box.laid.rect, wrap: cjk ? 'char' : 'word',
       breaks: cjk ? undefined : midWordBreaks(text, box.laid.lines) });
     report?.push(entry);
   }
+  commands.push(...lettering, ...boxText);
   // Tiles handle long strips and wide scans under the same pool budget. No await while borrowed.
   const tileW = Math.min(W, 4096), tileH = Math.min(16384, Math.floor(PIXEL_BUDGET / (4 * tileW)));
   for (let y = 0; y < H; y += tileH) for (let x = 0; x < W; x += tileW) {

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import sharp from 'sharp';
 import * as renderer from '../src/lib/translate/render';
-import { midWordBreaks, renderVisionPage, TIGHT_MARGIN } from '../src/lib/translate/renderVision';
-import { layout } from '../src/lib/translate/letter';
+import { midWordBreaks, outlineOverlap, renderVisionPage, TIGHT_MARGIN } from '../src/lib/translate/renderVision';
+import { canvasFor, layout } from '../src/lib/translate/letter';
 import { letteringFamilies, resetLetteringFontsForTest } from '../src/lib/translate/fonts';
 import type { Patch, Rle } from '../src/lib/translate/vision';
 
@@ -342,7 +342,7 @@ test('a bubble that fits only below the page floor lays out at 18-20 px instead 
     counts.push(run); return { size: [PH, PW], counts }; };
   const block: Box = [670, 640, 730, 760];
   const bytes = await sharp({ create: { width: PW, height: PH, channels: 3, background: 'white' } }).png().toBuffer();
-  const words = 'the doctor said we would need to wait until morning before anyone could see him again so please stay here with me tonight'.split(' ');
+  const words = 'the doctor said we would need to wait until morning before anyone could see him again so please stay here with me tonight and then we can all go home together in the morning'.split(' ');
   const run = async (n: number) => {
     const report: renderer.GroupReport[] = [];
     await renderVisionPage(bytes, [{ box: block, text: words.slice(0, n).join(' '), source: 'あいうえおかきくけこさしすせそ', letter: 25,
@@ -353,7 +353,11 @@ test('a bubble that fits only below the page floor lays out at 18-20 px instead 
   const below = await run(16);
   assert.equal(below.outcome, 'scaled', `16 words: ${below.outcome} at ${below.size}`);
   assert.ok(below.size! >= 18 && below.size! <= 20, `16 words laid out at ${below.size}, not 18-20 px`);
-  assert.equal((await run(24)).outcome, 'boxed', 'a text that fits nowhere at 18 px still boxes');
+  // Owner, 2026-12-10 ("Go with 6 px"): 22 words fit once the letters may cross the outline; 24 fit nowhere and box.
+  const over = await run(22);
+  assert.equal(over.outcome, 'scaled', `22 words: ${over.outcome}`);
+  assert.equal(over.overlap, true);
+  assert.equal((await run(24)).outcome, 'boxed', 'a text that fits nowhere at 18 px, even across the outline, still boxes');
 });
 
 // fix-b1d (The-Boss): an off-centre layout stays in its own shape, never in a touching neighbour's.
@@ -387,4 +391,96 @@ test('mid-word break count follows a word broken across lines', () => {
   assert.deepEqual(midWordBreaks('WONDERFUL DAY', ['WOND', 'ERFUL DAY']), { midWord: 1, bare: 1 });
   assert.deepEqual(midWordBreaks('UH-HUH OK', ['UH-', 'HUH OK']), { midWord: 1, bare: 1 }, 'a break after the word\'s own hyphen counts as bare (unsafe side)');
   assert.deepEqual(midWordBreaks('HELLO THERE', ['HELLO', 'THERE']), { midWord: 0, bare: 0 });
+});
+
+// Owner, 2026-12-10: "the speech bubble grew super tall, even though the text was pretty small". A tall, narrow bubble
+// whose English fits nowhere inside it is boxed around its own (already erased) source: a column of one-word lines.
+test('a boxed tall narrow bubble gets a box no more than twice as tall as it is wide', async () => {
+  const blocks: Box = [312, 30, 328, 370];
+  const r = bubble('WE HAVE TO FIND HIM BEFORE THE SUN GOES DOWN TONIGHT', blocks);
+  r.vision!.shape = mask((x, y) => ((x + 0.5 - 320) / 12) ** 2 + ((y + 0.5 - 200) / 180) ** 2 < 1);
+  const { report } = await draw([r]);
+  assert.equal(report[0].outcome, 'boxed');
+  const [x0, y0, x1, y1] = report[0].paint!;
+  assert.ok((y1 - y0) / (x1 - x0) <= 2, `box ${x1 - x0}x${y1 - y0} is a column`);
+});
+// Text drawn by one region is never painted over by another region's fallback box (boxes go under all lettering).
+test("a fallback box never paints over another bubble's drawn text", async () => {
+  const solo = await draw([bubble()]);
+  const rect = solo.report[0].textRect!;
+  const dark = pixelsMatching(solo.pixels, ([v]) => v < 100, rect);
+  assert.ok(dark.length > 50);
+  const ocr: renderer.Region = { box: [rect[0] - 10, rect[1] - 10, rect[2] + 10, rect[3] + 10], text: 'A VERY LONG LINE OF NOTES', source: 'notes', letter: 20 };
+  const both = await draw([bubble(), ocr]);
+  const kept = dark.filter(([x, y]) => both.pixels[(y * W + x) * 3] < 100).length;
+  assert.ok(kept >= 0.95 * dark.length, `${kept} of ${dark.length} text pixels survive`);
+});
+// The-Boss, 2026-12-10: with boxes drawn first, a neighbour's lettering could cover a box's own text. Box fills go
+// first, then every region's text, so no fill covers any letters.
+test('every box fill is painted before any text, so no region covers another region’s letters', async () => {
+  const proto = Object.getPrototypeOf(canvasFor(8, 8).getContext('2d'));
+  const fill = proto.fill, fillText = proto.fillText, calls: string[] = [];
+  // Only the page's own canvas (W wide) counts; glyph measuring draws on a small canvas of its own.
+  const page = (ctx: { canvas: { width: number } }) => ctx.canvas.width === W;
+  proto.fill = function (...args: unknown[]) { if (page(this)) calls.push('fill'); return fill.apply(this, args); };
+  proto.fillText = function (text: string, ...args: unknown[]) { if (page(this)) calls.push(`text:${text}`); return fillText.call(this, text, ...args); };
+  try {
+    const solo = await draw([bubble()]);
+    const rect = solo.report[0].textRect!;
+    calls.length = 0;
+    const ocr: renderer.Region = { box: [rect[0] - 10, rect[1] - 10, rect[2] + 10, rect[3] + 10], text: 'NOTES', source: 'notes', letter: 20 };
+    await draw([bubble(), ocr]);
+  } finally { proto.fill = fill; proto.fillText = fillText; }
+  const firstText = calls.findIndex((c) => c.startsWith('text:'));
+  assert.ok(firstText > 0 && calls.lastIndexOf('fill') < firstText, `fills after text: ${calls.join(' ')}`);
+  const lastNeighbour = calls.map((c, i) => (c.startsWith('text:') && !c.includes('NOTES') ? i : -1)).reduce((a, b) => Math.max(a, b));
+  assert.ok(calls.findIndex((c) => c.includes('NOTES')) > lastNeighbour, 'the box text is drawn after the neighbour’s lettering');
+});
+
+// Owner, 2026-12-10, "Go with 6 px": before a bubble is boxed, its letters may cross the outline by outlineOverlap(floor).
+const square: Box = [220, 100, 420, 300];
+function overlapText() {
+  const floor = renderer.sizeFloor(W, H), d = outlineOverlap(floor), t = TIGHT_MARGIN;
+  const font = letteringFamilies('dialogue', 'en', FONT_DIR).map((f) => JSON.stringify(f)).join(', ');
+  const fits = (text: string, g: number) => layout(text, { kind: 'rect', box: [square[0] - g + t, square[1] - g + t, square[2] + g - t, square[3] + g - t] },
+    { font, start: floor, max: floor, floor, cjk: false, outline: 0 }).fits;
+  // The shortest text the tight mask can't hold at the floor but the grown one can.
+  for (const word of ['word', 'words', 'wordy', 'wo']) for (let n = 1; n < 400; n++) {
+    const text = Array(n).fill(word).join(' ');
+    if (!fits(text, 0)) { if (fits(text, d)) return text; break; }
+  }
+  throw new Error('no text fits only in the grown shape');
+}
+function squareBubble(text: string, shape: (x: number, y: number) => boolean = (x, y) => within(x, y, square)) {
+  const r = bubble(text, [300, 190, 340, 200]);
+  r.source = 'ab'; r.vision!.ink = mask(() => false); r.vision!.shape = mask(shape);
+  return r;
+}
+test('a bubble that fits nowhere inside its shape crosses the outline by at most the overlap before it is boxed', async () => {
+  const d = outlineOverlap(renderer.sizeFloor(W, H));
+  const { before, pixels, report } = await draw([squareBubble(overlapText())]);
+  assert.notEqual(report[0].outcome, 'boxed');
+  assert.equal(report[0].overlap, true);
+  let outside = 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const k = (y * W + x) * 3;
+    if (within(x, y, square) || Math.abs(pixels[k] - before[k]) <= 80) continue;
+    outside++;
+    assert.ok(within(x, y, square, d + 2), `letter at ${x},${y} is past the overlap`);
+  }
+  const [x0, y0, x1, y1] = report[0].textRect!, room = 200 - 2 * TIGHT_MARGIN;
+  assert.ok(x1 - x0 > room || y1 - y0 > room, `text ${x1 - x0}x${y1 - y0} needed more than the tight room`);
+  assert.ok(outside >= 0);
+});
+test('the outline overlap never grows into a neighbouring bubble', async () => {
+  const a = squareBubble(overlapText());
+  const b = bubble('HI', [470, 190, 490, 210]);
+  b.source = 'ab'; b.vision = { ...b.vision!, id: 'other', ink: mask(() => false), shape: mask((x, y) => within(x, y, [420, 60, 600, 340])) };
+  const { report } = await draw([a, b]);
+  const entry = report.find((e) => e.text === a.text)!;
+  assert.ok(entry.mask!.bounds[2] <= 420, `grown mask ${entry.mask!.bounds} reaches into the neighbour`);
+});
+test('a bubble that fits inside its shape never gets the overlap', async () => {
+  const { report } = await draw([bubble()]);
+  assert.equal(report[0].overlap, undefined);
 });
