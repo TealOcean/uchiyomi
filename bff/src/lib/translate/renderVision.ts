@@ -24,6 +24,27 @@ export const BLOCK_PAD = 3;
 export const BUBBLE_FLOOR_SCALE = 0.85;
 /** A bubble's fallback inner margin in px, used only when its 6% margin cannot hold the text (fix-b1c). */
 export const TIGHT_MARGIN = 2;
+/**
+ * Before a bubble is boxed, its letters may cross the outline by this many px (owner, 2026-12-10: "Go with 6 px"): 6 px
+ * on a 1400×2000 page, in proportion elsewhere. Those letters get a bubble-coloured stroke so they read over the line.
+ */
+export const outlineOverlap = (floor: number) => Math.max(2, Math.round(0.3 * floor));
+
+/** `shape` grown by `d` px (a square), never into a pixel `blocked` says belongs to another region's shape. */
+function dilate(shape: Uint8Array, W: number, H: number, d: number, blocked: Uint8Array): Uint8Array {
+  let x0 = W, y0 = H, x1 = -1, y1 = -1;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (shape[y * W + x]) {
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+  }
+  const out = new Uint8Array(W * H), row = new Uint8Array(W * H);
+  if (x1 < 0) return out;
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (shape[y * W + x])
+    for (let u = Math.max(0, x - d); u <= Math.min(W - 1, x + d); u++) row[y * W + u] = 1;
+  for (let y = y0; y <= y1; y++) for (let x = Math.max(0, x0 - d); x <= Math.min(W - 1, x1 + d); x++) if (row[y * W + x])
+    for (let v = Math.max(0, y - d); v <= Math.min(H - 1, y + d); v++) out[v * W + x] = 1;
+  for (let k = 0; k < W * H; k++) if (out[k] && blocked[k] && !shape[k]) out[k] = 0;
+  return out;
+}
 
 const lum = (r: number, g: number, b: number) => 0.299 * r + 0.587 * g + 0.114 * b;
 
@@ -193,6 +214,19 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
       const near = tight && layout(text, { kind: 'mask', ...tight }, fitOpts);
       if (near && inShape(near) && (!laid || near.size > laid.size)) { laid = near; used = tight; }
     }
+    // Last try before a box: letters may cross the outline by outlineOverlap(floor) px, never into another region's shape.
+    let overlap = false;
+    if (mask && !laid?.fits) {
+      const blocked = new Uint8Array(W * H);
+      for (const other of regions) {
+        if (other === r || !other.vision?.shape) continue;
+        const theirs = decodeRle(other.vision.shape, W, H);
+        if (theirs) for (let k = 0; k < W * H; k++) if (theirs[k]) blocked[k] = 1;
+      }
+      const wide = maskOf(dilate(shape, W, H, outlineOverlap(floor), blocked), W, H, TIGHT_MARGIN);
+      const over = wide && layout(text, { kind: 'mask', ...wide }, fitOpts);
+      if (over && inShape(over)) { laid = over; used = wide; overlap = true; }
+    }
     if (used) entry.mask = { bounds: used.bounds,
       centroidInside: !!used.inside[(Math.round(used.cy) - used.y0) * used.w + Math.round(used.cx) - used.x0] };
     if (!used || !laid?.fits) { boxes.push({ r, text, bg, dark, opts, font: dialogue, entry, free: true }); continue; }
@@ -201,7 +235,9 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     Object.assign(entry, { outcome: laid.size < start ? 'scaled' : 'fit', room: [used.bounds[2] - used.bounds[0], used.bounds[3] - used.bounds[1]],
       size: laid.size, glyphPx: laid.size, textRect: laid.rect, wrap: cjk ? 'char' : 'word',
       breaks: cjk ? undefined : midWordBreaks(text, laid.lines) });
-    bubbles.push({ laid, style: { fill, outline: v.outline ?? null, outlineWidth: outlineWidth(laid.size) }, font: dialogue, entry });
+    if (overlap) entry.overlap = true;
+    bubbles.push({ laid, style: overlap ? { fill, outline: v.outline ?? bg, outlineWidth: Math.max(outlineWidth(laid.size), 2, Math.round(0.12 * laid.size)) }
+      : { fill, outline: v.outline ?? null, outlineWidth: outlineWidth(laid.size) }, font: dialogue, entry });
   }
   // All bubble erasure precedes patch pasting; all patches precede canvas lettering.
   for (const c of captions) {
