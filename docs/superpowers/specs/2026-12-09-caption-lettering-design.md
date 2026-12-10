@@ -38,7 +38,7 @@ and can't draw outlines. E draws the English the way the source was lettered:
    - The fallbacks are drawn with canvas too: today's plain caption box, used for a caption without a patch, a caption
      whose English fits nowhere at the floor, and a bubble whose shape holds the English nowhere.
    - `renderVisionPage` stops handing text to `renderPage`.
-4. **`RENDER_VERSION` 4:** cached copies are redrawn. The translations themselves are kept.
+4. **`RENDER_VERSION` 5** (4 went to the bubble text-block erase, PR 13): cached copies are redrawn. The translations themselves are kept.
 
 ## Non-goals
 
