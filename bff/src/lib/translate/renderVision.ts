@@ -114,6 +114,8 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
   // Chosen per text: a text with letters the bundled face lacks letters wholly in Comic Neue (I3).
   const fontOf = (kind: 'dialogue' | 'caption', text: string) =>
     letteringFamilies(kind, lang, fontDir, text).map((family) => JSON.stringify(family)).join(', ');
+  // The group's first lettering family, as reported (GroupReport.font).
+  const primaryOf = (faces: string): string => JSON.parse(faces.split(', ')[0]);
   const bubbles: { laid: Laid; style: Style; font: string; entry: GroupReport }[] = [];
   const captions: { r: Region; pasted: boolean; patch?: Patch }[] = [];
   const boxes: { r: Region; text: string; dark: boolean; bg: [number, number, number]; opts: LayoutOpts; font: string; entry: GroupReport }[] = [];
@@ -130,7 +132,7 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     if (v?.cls === 'sfx' || !text) continue;
     if (!v) {
       const bg = backgroundOf({ data: page, W, H }, normalizeBox(r.box, W, H)), faces = fontOf('caption', text);
-      boxes.push({ r, text, bg: bg.rgb, dark: bg.dark, font: faces, entry: entryFor(r, text, bg.dark),
+      boxes.push({ r, text, bg: bg.rgb, dark: bg.dark, font: faces, entry: { ...entryFor(r, text, bg.dark), font: primaryOf(faces) },
         opts: { measurements, font: faces, start: Math.max(floor, r.letter), max: Math.max(floor, r.letter), floor, cjk, outline: 0 } });
       continue;
     }
@@ -159,6 +161,7 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     const dialogue = fontOf('dialogue', text);
     const opts: LayoutOpts = { measurements, font: dialogue, start, max: 1.5 * start, floor, cjk, outline: outlineWidth };
     const entry = entryFor(r, text, dark);
+    entry.font = primaryOf(dialogue);
     if (!shape) { boxes.push({ r, text, bg, dark, opts, font: dialogue, entry }); continue; }
     // The ink mask can miss lettering the helper read: a whole column, when a sound-effect box elsewhere on the page clips
     // it (the helper keeps sound effects out of the ink), or a mask that comes out thin. Inside the bubble, the text
@@ -232,6 +235,7 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     const opts: LayoutOpts = { measurements, font: faces, start, max: 1.5 * start, floor, cjk, tilt: v.tilt,
       outline: (size) => captionStyle(v.fill, v.outline, size, dark).outlineWidth };
     const entry = entryFor(r, text, dark);
+    entry.font = primaryOf(faces);
     // Touching boxes are not an overlap (I5): normalizeBox rounds decimal edges outward, so every obstacle gives up 1 px.
     const inset = (b: Region['box']): Region['box'] => [b[0] + 1, b[1] + 1, b[2] - 1, b[3] - 1];
     const others = regions.filter((other) => other !== r).map((other) => inset(normalizeBox(other.box, W, H)));

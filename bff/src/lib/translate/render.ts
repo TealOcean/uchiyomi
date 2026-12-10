@@ -59,6 +59,8 @@ export interface GroupReport {
   wrap: 'word' | 'word-char' | 'char' | null;
   /** Canvas bubbles and boxes: line breaks that fall inside a word, and how many of those draw no hyphen (fix-b1d, fix-b2a). */
   breaks?: { midWord: number; bare: number };
+  /** Helper pages: the group's first lettering family (Comic Neue when Takezo lacks its letters, I3). */
+  font?: string;
 }
 
 /** Fonts in the download's fonts/ folder, by the target language's script. */

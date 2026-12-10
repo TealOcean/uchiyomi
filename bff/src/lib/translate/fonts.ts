@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { drawsMissing, registerCanvasFont, registerCanvasFonts } from './letter';
+import { drawsMissing, hasFamily, missingFrom, registerCanvasFont, registerCanvasFonts } from './letter';
 import { FONTS, fontFor } from './render';
 
 type Kind = 'dialogue' | 'caption';
@@ -11,6 +11,7 @@ let primary: Record<Kind, string> | undefined;
 // Kinds whose face came from a loaded user setting; those faces are never swapped for the Latin fallback.
 const custom = new Set<Kind>();
 const packDirectories = new Set<string>();
+let warnedNoLatinFallback = false;
 
 function settings(): Record<Kind, string> {
   if (primary) return primary;
@@ -61,6 +62,13 @@ export function letteringFamilies(kind: Kind, lang: string, fontDir: string, tex
   if (!custom.has(kind) && pack.includes(LATIN_FALLBACK) && drawsMissing(letters, selected[kind], LATIN_FALLBACK)) {
     return [...new Set([LATIN_FALLBACK, ...rest])];
   }
+  // Fail safe when the pack lacks Comic Neue: keep the selected face, letters fall back per character. Say so once,
+  // never with the text.
+  if (!custom.has(kind) && pack.includes(LATIN_FALLBACK) && !warnedNoLatinFallback && !hasFamily(LATIN_FALLBACK)
+    && [...new Set(letters)].some((char) => missingFrom(char, selected[kind]))) {
+    warnedNoLatinFallback = true;
+    console.warn(`[translate] ${LATIN_FALLBACK} is not available; accented letters fall back per character`);
+  }
   return [...new Set([selected[kind], ...rest])];
 }
 
@@ -69,4 +77,5 @@ export function resetLetteringFontsForTest(): void {
   primary = undefined;
   custom.clear();
   packDirectories.clear();
+  warnedNoLatinFallback = false;
 }
