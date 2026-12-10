@@ -8,7 +8,7 @@ export type Area = { kind: 'rect'; box: [number, number, number, number] }
   | { kind: 'mask'; x0: number; y0: number; w: number; h: number; inside: Uint8Array };
 export interface LayoutOpts {
   font: string; start: number; floor: number; max: number; cjk: boolean;
-  outline: number | ((size: number) => number); tilt?: number; shrinkToFloor?: boolean;
+  outline: number | ((size: number) => number); tilt?: number; shrinkToFloor?: boolean; measurements?: Measurements;
 }
 export interface Laid {
   size: number; lines: string[]; lineHeight: number; width: number; height: number;
@@ -16,7 +16,7 @@ export interface Laid {
 }
 export interface Style { fill: [number, number, number]; outline: [number, number, number] | null; outlineWidth: number }
 
-const PIXEL_BUDGET = 64 * 1024 * 1024;
+export const PIXEL_BUDGET = 64 * 1024 * 1024;
 const pool: Canvas[] = [];
 export class CanvasTooLarge extends Error {
   constructor() { super('Canvas exceeds the 64 MiB pixel budget'); this.name = 'CanvasTooLarge'; }
@@ -151,21 +151,23 @@ function signature(char: string, family: string): string {
   return `${m.width}:${m.actualBoundingBoxLeft}:${m.actualBoundingBoxRight}:${hash}`;
 }
 function covers(char: string, family: string): boolean {
-  let registered = available.get(family);
-  if (registered === undefined) { registered = GlobalFonts.has(family); available.set(family, registered); }
-  if (!registered) return false;
-  if (/^\s$/u.test(char)) return true;
-  if (fontCoverage.get(family)?.(char.codePointAt(0)!) === false) return false;
   let cache = coverage.get(family);
   if (!cache) { cache = new Map(); coverage.set(family, cache); }
-  let result = cache.get(char);
-  if (result === undefined) {
-    let missing = missingInk.get(family);
-    if (!missing) { missing = signature('\u{10ffff}', family); missingInk.set(family, missing); }
-    result = signature(char, family) !== missing;
-    if (cache.size >= 4096) cache.clear();
-    cache.set(char, result);
+  const cached = cache.get(char);
+  if (cached !== undefined) return cached;
+  let registered = available.get(family);
+  if (registered === undefined) { registered = GlobalFonts.has(family); available.set(family, registered); }
+  let result = false;
+  if (registered) {
+    if (/^\s$/u.test(char)) result = true;
+    else if (fontCoverage.get(family)?.(char.codePointAt(0)!) !== false) {
+      let missing = missingInk.get(family);
+      if (!missing) { missing = signature('\u{10ffff}', family); missingInk.set(family, missing); }
+      result = signature(char, family) !== missing;
+    }
   }
+  if (cache.size >= 4096) cache.clear();
+  cache.set(char, result);
   return result;
 }
 
@@ -182,8 +184,13 @@ export function runs(text: string, families: string[]): { text: string; family: 
   return result;
 }
 
-interface Metrics { left: number; right: number; ascent: number; descent: number; width: number }
-function metrics(text: string, size: number, faces: string[]): Metrics {
+interface Metrics { left: number; right: number; ascent: number; descent: number; width: number; advance: number }
+/** Owned by one render, shared by its layouts and final drawing; never retained between pages. */
+export type Measurements = Map<string, Metrics>;
+function metrics(text: string, size: number, faces: string[], cache?: Measurements): Metrics {
+  const key = JSON.stringify([faces, size, text]);
+  const cached = cache?.get(key);
+  if (cached) return cached;
   let advance = 0, left = Infinity, right = -Infinity, ascent = 0, descent = 0;
   for (const run of runs(text, faces)) {
     measureCtx.font = `${size}px ${cssFamily(run.family)}`;
@@ -194,44 +201,63 @@ function metrics(text: string, size: number, faces: string[]): Metrics {
     advance += m.width;
   }
   if (!Number.isFinite(left)) left = right = 0;
-  return { left, right, ascent, descent, width: right - left };
+  const result = { left, right, ascent, descent, width: right - left, advance };
+  cache?.set(key, result);
+  return result;
 }
 
 interface Token { text: string; breakAfter?: boolean }
-/** Exact minimax partition, then maximise its shortest line (minimise the spread). */
-function balanced(tokens: Token[], count: number, separator: string, measure: (s: string) => number): string[] | null {
-  const n = tokens.length;
-  const strings: string[][] = Array.from({ length: n }, () => []);
-  const widths: number[][] = Array.from({ length: n }, () => []);
-  for (let a = 0; a < n; a++) for (let b = a; b < n; b++) {
-    if (b > a && tokens[b - 1].breakAfter) break;
-    const s = tokens.slice(a, b + 1).map((t) => t.text).join(separator);
-    strings[a][b + 1] = s; widths[a][b + 1] = measure(s);
+/** Sum word advances while retaining the first/last ink bearings and each word's vertical ink. */
+function joined(ms: Metrics[], space: number): Metrics {
+  let advance = 0, left = Infinity, right = -Infinity, ascent = 0, descent = 0;
+  for (const m of ms) {
+    left = Math.min(left, advance + m.left); right = Math.max(right, advance + m.right);
+    ascent = Math.max(ascent, m.ascent); descent = Math.max(descent, m.descent);
+    advance += m.advance + space;
   }
-  const longest = Array.from({ length: count + 1 }, () => Array(n + 1).fill(Infinity) as number[]);
+  if (!ms.length) return { left: 0, right: 0, ascent: 0, descent: 0, advance: 0, width: 0 };
+  return { left, right, ascent, descent, advance: advance - space, width: right - left };
+}
+
+/** Exact minimax partition, then maximise its shortest line. Build widths and the minimax table once per size. */
+function balanced(tokens: Token[], counts: number, separator: string, ms: Metrics[], space: number): (count: number) => string[] | null {
+  const n = tokens.length;
+  const widths: number[][] = Array.from({ length: n }, () => []);
+  for (let a = 0; a < n; a++) {
+    let advance = 0, left = Infinity, right = -Infinity;
+    for (let b = a; b < n; b++) {
+      if (b > a && tokens[b - 1].breakAfter) break;
+      left = Math.min(left, advance + ms[b].left); right = Math.max(right, advance + ms[b].right);
+      widths[a][b + 1] = right - left;
+      advance += ms[b].advance + space;
+    }
+  }
+  const longest = Array.from({ length: counts + 1 }, () => Array(n + 1).fill(Infinity) as number[]);
   longest[0][0] = 0;
-  for (let k = 1; k <= count; k++) for (let end = k; end <= n; end++) for (let begin = k - 1; begin < end; begin++) {
+  for (let k = 1; k <= counts; k++) for (let end = k; end <= n; end++) for (let begin = k - 1; begin < end; begin++) {
     const width = widths[begin][end];
     if (width !== undefined) longest[k][end] = Math.min(longest[k][end], Math.max(longest[k - 1][begin], width));
   }
-  const bound = longest[count][n];
-  if (!Number.isFinite(bound)) return null;
-  const shortest = Array.from({ length: count + 1 }, () => Array(n + 1).fill(-Infinity) as number[]);
-  const previous = Array.from({ length: count + 1 }, () => Array(n + 1).fill(-1) as number[]);
-  shortest[0][0] = Infinity;
-  for (let k = 1; k <= count; k++) for (let end = k; end <= n; end++) for (let begin = k - 1; begin < end; begin++) {
-    const width = widths[begin][end];
-    if (width === undefined || width > bound + 1e-6) continue;
-    const value = Math.min(shortest[k - 1][begin], width);
-    if (value > shortest[k][end]) { shortest[k][end] = value; previous[k][end] = begin; }
-  }
-  const lines: string[] = [];
-  for (let k = count, end = n; k > 0; k--) {
-    const begin = previous[k][end];
-    if (begin < 0) return null;
-    lines.unshift(strings[begin][end]); end = begin;
-  }
-  return lines;
+  return (count) => {
+    const bound = longest[count][n];
+    if (!Number.isFinite(bound)) return null;
+    const shortest = Array.from({ length: count + 1 }, () => Array(n + 1).fill(-Infinity) as number[]);
+    const previous = Array.from({ length: count + 1 }, () => Array(n + 1).fill(-1) as number[]);
+    shortest[0][0] = Infinity;
+    for (let k = 1; k <= count; k++) for (let end = k; end <= n; end++) for (let begin = k - 1; begin < end; begin++) {
+      const width = widths[begin][end];
+      if (width === undefined || width > bound + 1e-6) continue;
+      const value = Math.min(shortest[k - 1][begin], width);
+      if (value > shortest[k][end]) { shortest[k][end] = value; previous[k][end] = begin; }
+    }
+    const lines: string[] = [];
+    for (let k = count, end = n; k > 0; k--) {
+      const begin = previous[k][end];
+      if (begin < 0) return null;
+      lines.unshift(tokens.slice(begin, end).map((t) => t.text).join(separator)); end = begin;
+    }
+    return lines;
+  };
 }
 
 interface Room { box: Laid['rect']; cx: number; cy: number; outside: (box: Laid['rect']) => number }
@@ -275,7 +301,7 @@ export function rotatedBounds(box: Laid['rect'], tilt: number, centre = box): La
 }
 
 export function layout(text: string, area: Area, o: LayoutOpts): Laid {
-  const faces = families(o.font), room = roomFor(area);
+  const faces = families(o.font), room = roomFor(area), measurements = o.measurements ?? new Map();
   const clean = text.trim().replace(/\s+/gu, ' ');
   const floor = Math.max(o.floor, o.shrinkToFloor ? 0 : Math.ceil(o.start / 2));
   const tokens: Token[] = (o.cjk ? [...clean] : clean.split(' ')).filter(Boolean).map((text) => ({ text }));
@@ -284,24 +310,19 @@ export function layout(text: string, area: Area, o: LayoutOpts): Laid {
   const separator = o.cjk ? '' : ' ';
   const attempt = (parts: Token[], hyphenated: boolean, minimum: number): Candidate | undefined => {
     let fallback: Candidate | undefined;
-    // A non-integral max is a real cap; include the exact lower bound as the last trial.
-    const sizes: number[] = [];
-    for (let size = Math.max(floor, o.max); size >= minimum; size--) sizes.push(size);
-    if (sizes.at(-1) !== minimum) sizes.push(minimum);
-    for (const size of sizes) {
+    const maximum = Math.max(floor, o.max);
+    const atSize = (size: number): Candidate | undefined => {
       const outline = typeof o.outline === 'function' ? o.outline(size) : o.outline * size / o.start, padding = outline + 1;
-      const cache = new Map<string, Metrics>();
-      const measured = (s: string) => {
-        let m = cache.get(s);
-        if (!m) { m = metrics(s, size, faces); cache.set(s, m); }
-        return m;
-      };
-      const full = measured(clean);
+      const wordMetrics = parts.map((part) => metrics(part.text, size, faces, measurements));
+      const space = separator ? metrics(separator, size, faces, measurements).advance : 0;
+      const measured = (s: string) => joined((o.cjk ? [...s] : s.split(' ')).map((word) => metrics(word, size, faces, measurements)), space);
+      const full = joined(wordMetrics, space);
       const lineHeight = Math.ceil(Math.max(size * 1.2, full.ascent + full.descent + 2 * padding));
       const counts = Math.min(parts.length, Math.max(1, 1 + Math.floor((room.box[3] - room.box[1]) / lineHeight)));
+      const partition = balanced(parts, counts, separator, wordMetrics, space);
       let winner: Candidate | undefined;
       for (let count = 1; count <= counts; count++) {
-        const lines = balanced(parts, count, separator, (s) => measured(s).width);
+        const lines = partition(count);
         if (!lines) continue;
         const ms = lines.map(measured), widths = ms.map((m) => m.width + 2 * padding);
         const cellHeight = Math.max(...ms.map((m) => m.ascent + m.descent)) + 2 * padding;
@@ -324,23 +345,39 @@ export function layout(text: string, area: Area, o: LayoutOpts): Laid {
         if (candidate.laid.fits && (!winner || cost < winner.cost)) winner = candidate;
         if (size === floor && (!fallback || overflow < fallback.overflow || (overflow === fallback.overflow && cost < fallback.cost))) fallback = candidate;
       }
-      if (winner) return winner;
+      return winner ?? (size === floor ? fallback : undefined);
+    };
+    // Search the original max-minus-integer grid, including its exact lower bound.
+    const top = atSize(maximum);
+    if (top?.laid.fits || maximum <= minimum) return top;
+    const bottom = atSize(minimum);
+    if (!bottom?.laid.fits) return bottom;
+    let best = bottom, low = 1, high = Math.ceil(maximum - minimum) - 1;
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2), candidate = atSize(maximum - mid);
+      if (candidate?.laid.fits) { best = candidate; high = mid - 1; }
+      else low = mid + 1;
     }
-    return fallback;
+    return best;
   };
   const plain = attempt(tokens, false, floor)!;
   if (o.cjk) return plain.laid;
   const threshold = Math.max(floor, plain.laid.size * 1.1);
   if (threshold > o.max) return plain.laid;
   let best = plain;
-  // Only one word, at one vowel/consonant boundary, and both halves are at least three letters.
+  const widths = plain.laid.lines.map((line) => joined(line.split(' ').map((word) => metrics(word, plain.laid.size, faces, measurements)),
+    metrics(' ', plain.laid.size, faces, measurements).advance).width);
+  const longest = Math.max(...widths);
+  const eligible = new Set(plain.laid.lines.filter((_, i) => widths[i] >= longest - 1e-6).flatMap((line) => line.split(' ')));
+  // A split must improve the plain winner by 10%; only its longest lines can justify the extra work.
   for (let word = 0; word < tokens.length; word++) {
     const s = tokens[word].text;
-    if (!/^[a-z]+$/i.test(s)) continue;
+    if (!eligible.has(s) || !/^[a-z]+$/i.test(s)) continue;
     for (let at = 3; at <= s.length - 3; at++) {
       if (!/[aeiouy]/i.test(s[at - 1]) || !/[bcdfghjklmnpqrstvwxz]/i.test(s[at])) continue;
       const parts = [...tokens.slice(0, word), { text: s.slice(0, at) + '-', breakAfter: true }, { text: s.slice(at) }, ...tokens.slice(word + 1)];
-      const candidate = attempt(parts, true, threshold);
+      if (best.laid.size >= o.max) return best.laid;
+      const candidate = attempt(parts, true, Math.max(threshold, best.laid.size));
       if (candidate?.laid.fits && (candidate.laid.size > best.laid.size
         || (candidate.laid.size === best.laid.size && candidate.cost < best.cost))) best = candidate;
     }
@@ -348,7 +385,7 @@ export function layout(text: string, area: Area, o: LayoutOpts): Laid {
   return best.laid;
 }
 
-export function drawLettering(ctx: SKRSContext2D, laid: Laid, style: Style, font: string, tilt: number): void {
+export function drawLettering(ctx: SKRSContext2D, laid: Laid, style: Style, font: string, tilt: number, measurements?: Measurements): void {
   const [x0, y0, x1, y1] = laid.rect, faces = families(font);
   ctx.save();
   try {
@@ -358,7 +395,7 @@ export function drawLettering(ctx: SKRSContext2D, laid: Laid, style: Style, font
     ctx.fillStyle = `rgb(${style.fill.join(',')})`;
     if (style.outline) ctx.strokeStyle = `rgb(${style.outline.join(',')})`;
     const lines = laid.lines.map((text, i) => {
-      const m = metrics(text, laid.size, faces);
+      const m = metrics(text, laid.size, faces, measurements);
       return { runs: runs(text, faces), x: -(m.left + m.right) / 2,
         y: -(laid.lines.length - 1) * laid.lineHeight / 2 + i * laid.lineHeight + (m.ascent - m.descent) / 2 };
     });
@@ -369,7 +406,7 @@ export function drawLettering(ctx: SKRSContext2D, laid: Laid, style: Style, font
         for (const run of line.runs) {
           ctx.font = `${laid.size}px ${cssFamily(run.family)}`;
           if (stroke) ctx.strokeText(run.text, x, line.y); else ctx.fillText(run.text, x, line.y);
-          x += ctx.measureText(run.text).width;
+          x += metrics(run.text, laid.size, [run.family], measurements).advance;
         }
       }
     }
@@ -401,7 +438,7 @@ export function areaBounds(area: Area): Laid['rect'] {
 
 /** Symmetric horizontal dilation; the initial shape is retained, including empty rows and internal gaps. */
 export function* freeArea(area: Area, vertical: boolean, obstacles: Laid['rect'][], W: number, H: number,
-  fits: (area: Area) => boolean, step = 8): Generator<Area> {
+  fits: (area: Area) => boolean, step = 8, requiredWidth?: number): Generator<Area> {
   const box = areaBounds(area);
   // A source area outside the page or intersecting a neighbour cannot safely hold lettering.
   if (box[0] < 0 || box[1] < 0 || box[2] > W || box[3] > H || obstacles.some((b) => intersects(box, b))) return;
@@ -411,7 +448,9 @@ export function* freeArea(area: Area, vertical: boolean, obstacles: Laid['rect']
     if (b[2] <= box[0]) limit = Math.min(limit, Math.floor(box[0] - b[2]));
     if (b[0] >= box[2]) limit = Math.min(limit, Math.floor(b[0] - box[2]));
   }
-  for (let grow = 0; ; grow = Math.min(limit, grow + Math.max(1, Math.round(step)))) {
+  const stride = Math.max(1, Math.round(step));
+  let jump = requiredWidth === undefined ? stride : Math.max(stride, Math.ceil((requiredWidth - (box[2] - box[0])) / (2 * stride)) * stride);
+  for (let grow = 0; ; grow = Math.min(limit, grow + jump)) {
     let next: Area;
     if (area.kind === 'rect') next = { kind: 'rect', box: [box[0] - grow, box[1], box[2] + grow, box[3]] };
     else if (!grow) next = area;
@@ -430,6 +469,7 @@ export function* freeArea(area: Area, vertical: boolean, obstacles: Laid['rect']
     }
     yield next;
     if (!vertical || fits(next) || grow === limit) return;
+    if (requiredWidth !== undefined && grow) jump *= 2;
   }
 }
 

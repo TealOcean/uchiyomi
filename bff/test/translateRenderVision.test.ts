@@ -233,3 +233,39 @@ test('helper regions with decimal boxes (as the helper gives them) are drawn, no
   for (const v of boxed[0].paint!) assert.ok(Number.isInteger(v));
   assert.ok(isGreen(await rawOf(out.buffer), 100, 100), 'the patch is still pasted');
 });
+
+for (const [width, height] of [[1080, 16000], [4000, 6000]]) {
+  test(`oversized ${width}x${height} helper page renders lettering across a tile boundary`, async () => {
+    const bytes = await sharp({ create: { width, height, channels: 3, background: 'white' } }).png().toBuffer();
+    const y = Math.floor(16 * 1024 * 1024 / width);
+    const box: Box = [100, y - 50, width - 100, y + 50];
+    const r = region({ box, text: 'HELLO OVERSIZED PAGE', letter: 40,
+      vision: { id: 'large', cls: 'caption', blocks: [box], ink: { size: [height, width], counts: [width * height] },
+        tilt: 0, fill: [0, 0, 0], outline: null } });
+    const report: GroupReport[] = [];
+    const out = await renderVisionPage(bytes, [r], [], 'en', FONTS, report);
+    const meta = await sharp(out.buffer).metadata();
+    assert.equal(meta.width, width); assert.equal(meta.height, height); assert.equal(out.contentType, 'image/png');
+    assert.equal(report.length, 1); assert.ok(report[0].textRect);
+    const [l, top, right, bottom] = report[0].textRect!;
+    assert.ok(top < y && bottom > y, 'lettering crosses the tile boundary');
+    const strip = async (a: number, b: number) => sharp(out.buffer).extract({ left: Math.floor(l), top: a,
+      width: Math.ceil(right) - Math.floor(l), height: b - a }).removeAlpha().raw().toBuffer();
+    assert.ok((await strip(Math.floor(top), y)).some((v) => v < 100), 'lettering above boundary');
+    assert.ok((await strip(y, Math.ceil(bottom))).some((v) => v < 100), 'lettering below boundary');
+    const corner = await sharp(out.buffer).extract({ left: 0, top: 0, width: 20, height: 20 }).raw().toBuffer();
+    assert.ok(corner.every((v) => v === 255), 'unclaimed art survives');
+  });
+}
+
+test('concurrent helper renders stay byte-identical while region layout yields', async () => {
+  const bytes = await encode(pageRaw({ bubble: true, art: true }));
+  const pages = [
+    [region({ vision: vision('bubble') })],
+    [region({ text: 'This is a caption', vision: vision('caption') })],
+  ];
+  const expected = [];
+  for (const regions of pages) expected.push((await renderVisionPage(bytes, regions, [], 'en', FONTS)).buffer);
+  const actual = await Promise.all(Array.from({ length: 6 }, (_, i) => renderVisionPage(bytes, pages[i % 2], [], 'en', FONTS)));
+  for (let i = 0; i < actual.length; i++) assert.equal(differing(actual[i].buffer, expected[i % 2]), 0);
+});

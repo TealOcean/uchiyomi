@@ -1,4 +1,6 @@
 import sharp from 'sharp';
+import { setImmediate as yieldRegion } from 'node:timers/promises';
+import type { SKRSContext2D } from '@napi-rs/canvas';
 import {
   backgroundOf, FONTS, fontFor, normalizeBox, prepareTranslation, renderPage, sizeFloor,
   type GroupReport, type Mask, type Region,
@@ -6,7 +8,7 @@ import {
 import type { Patch, Rle } from './vision';
 import {
   areaBounds, canvasFor, captionBox, captionStyle, drawLettering, freeArea, intersects, isVertical, layout, rotatedBounds,
-  sourceSize, type Area, type Laid, type LayoutOpts, type Style,
+  sourceSize, PIXEL_BUDGET, type Area, type Laid, type LayoutOpts, type Style, type Measurements,
 } from './letter';
 import { letteringFamilies } from './fonts';
 
@@ -99,6 +101,7 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
   const format = meta.format === 'png' ? 'png' : meta.format === 'webp' ? 'webp' : 'jpeg';
   const page = await sharp(bytes).removeAlpha().toColourspace('srgb').raw().toBuffer();
   const floor = sizeFloor(W, H);
+  const measurements: Measurements = new Map();
   const cjk = fontFor(lang) === FONTS.cjk;
   const dialogue = letteringFamilies('dialogue', lang, fontDir).map((family) => JSON.stringify(family)).join(', ');
   const faces = letteringFamilies('caption', lang, fontDir).map((family) => JSON.stringify(family)).join(', ');
@@ -112,13 +115,14 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
   });
 
   for (const r of regions) {
+    await yieldRegion();
     const v = r.vision;
     const text = prepareTranslation(r.text, lang).trim();
     if (v?.cls === 'sfx' || !text) continue;
     if (!v) {
       const bg = backgroundOf({ data: page, W, H }, normalizeBox(r.box, W, H));
       boxes.push({ r, text, bg: bg.rgb, dark: bg.dark, font: faces, entry: entryFor(r, text, bg.dark),
-        opts: { font: faces, start: Math.max(floor, r.letter), max: Math.max(floor, r.letter), floor, cjk, outline: 0 } });
+        opts: { measurements, font: faces, start: Math.max(floor, r.letter), max: Math.max(floor, r.letter), floor, cjk, outline: 0 } });
       continue;
     }
     if (v.cls === 'caption') {
@@ -142,7 +146,7 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     const dark = lum(bg[0], bg[1], bg[2]) < 110;
     const source = sourceSize(v.blocks, isVertical(v.blocks)), start = Math.max(floor, source);
     const outlineWidth = (size: number) => v.outline ? Math.max(2, Math.round(0.12 * size)) : 0;
-    const opts: LayoutOpts = { font: dialogue, start, max: Math.max(floor, 1.5 * source), floor, cjk, outline: outlineWidth };
+    const opts: LayoutOpts = { measurements, font: dialogue, start, max: Math.max(floor, 1.5 * source), floor, cjk, outline: outlineWidth };
     const entry = entryFor(r, text, dark);
     if (!shape) { boxes.push({ r, text, bg, dark, opts, font: dialogue, entry }); continue; }
     // The ink mask can miss lettering the helper read: a whole column, when a sound-effect box elsewhere on the page clips
@@ -171,15 +175,16 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     c.pasted = c.patch ? await pastePatch(page, W, H, c.patch) : false;
   }
   if (!bubbles.length && !captions.length && !boxes.length) return { buffer: bytes, contentType: `image/${format}` };
-  // No await while a pooled canvas is borrowed: another page cannot reset it mid-draw.
-  const canvas = canvasFor(W, H), ctx = canvas.getContext('2d');
+  // Layout can yield; borrow pooled canvases only after all draw commands are ready.
+  const commands: { bounds: Region['box']; draw: (ctx: SKRSContext2D) => void }[] = [];
   for (const { laid, style, entry } of bubbles) {
-    drawLettering(ctx, laid, style, dialogue, 0);
+    commands.push({ bounds: laid.rect, draw: (ctx) => drawLettering(ctx, laid, style, dialogue, 0, measurements) });
     drawn.push(laid.rect);
     report?.push(entry);
   }
   // storedRegions preserves the helper's panel-aware page reading order.
   for (const { r, pasted, patch } of captions) {
+    await yieldRegion();
     const v = r.vision!, text = prepareTranslation(r.text, lang).trim();
     const anchor = normalizeBox(r.box, W, H);
     const bg = backgroundOf({ data: page, W, H }, anchor);
@@ -191,7 +196,7 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     }
     const dark = histMedian(luminance, n) < 110;
     const vertical = isVertical(v.blocks), start = Math.max(floor, sourceSize(v.blocks, vertical));
-    const opts: LayoutOpts = { font: faces, start, max: 1.5 * start, floor, cjk, shrinkToFloor: true, tilt: v.tilt,
+    const opts: LayoutOpts = { measurements, font: faces, start, max: 1.5 * start, floor, cjk, shrinkToFloor: true, tilt: v.tilt,
       outline: (size) => captionStyle(v.fill, v.outline, size, dark).outlineWidth };
     const entry = entryFor(r, text, dark);
     const obstacles = [...regions.filter((other) => other !== r).map((other) => normalizeBox(other.box, W, H)), ...drawn];
@@ -199,14 +204,19 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
     if (pasted) {
       const shape = decodeRle(v.shape, W, H);
       const area = shape ? captionArea(shape, W, H) : { kind: 'rect' as const, box: anchor };
-      if (area) for (const free of freeArea(area, vertical, obstacles, W, H, () => !!best && best.laid.size >= start)) {
+      const bounds = area && areaBounds(area);
+      const needed = vertical && bounds ? layout(text, { kind: 'rect', box: [0, 0, W, bounds[3] - bounds[1]] },
+        { ...opts, max: start, floor: start }).width : undefined;
+      if (area) for (const free of freeArea(area, vertical, obstacles, W, H, () => !!best && best.laid.size >= start, 8, needed)) {
         const laid = layout(text, free, opts), rect = rotatedBounds(laid.rect, v.tilt);
         if (!laid.fits || rect[0] < 0 || rect[1] < 0 || rect[2] > W || rect[3] > H || obstacles.some((b) => intersects(rect, b))) continue;
         if (!best || laid.size > best.laid.size) best = { laid, area: free, rect };
       }
     }
     if (best) {
-      drawLettering(ctx, best.laid, captionStyle(v.fill, v.outline, best.laid.size, dark), faces, v.tilt);
+      const laid = best.laid;
+      commands.push({ bounds: best.rect, draw: (ctx) => drawLettering(ctx, laid,
+        captionStyle(v.fill, v.outline, laid.size, dark), faces, v.tilt, measurements) });
       drawn.push(best.rect);
       const room = areaBounds(best.area);
       Object.assign(entry, { outcome: 'art', room: [room[2] - room[0], room[3] - room[1]], size: best.laid.size,
@@ -216,18 +226,34 @@ export async function renderVisionPage(bytes: Buffer, regions: Region[], patches
   }
   // Fallback boxes are last; they grow around the source and avoid every earlier claim.
   for (const { r, text, bg, dark, opts, font, entry } of boxes) {
+    await yieldRegion();
     const obstacles = [...regions.filter((other) => other !== r).map((other) => normalizeBox(other.box, W, H)), ...drawn];
     const box = captionBox(text, normalizeBox(r.box, W, H), obstacles, W, H, opts);
     const [x0, y0, x1, y1] = box.area, radius = Math.round(Math.min(x1 - x0, y1 - y0) * 0.18);
-    ctx.fillStyle = `rgb(${bg.join(',')})`;
-    ctx.beginPath(); ctx.roundRect(x0, y0, x1 - x0, y1 - y0, radius); ctx.fill();
-    drawLettering(ctx, box.laid, { fill: dark ? [255, 255, 255] : [0, 0, 0], outline: null, outlineWidth: 0 }, font, 0);
+    commands.push({ bounds: [Math.min(x0, box.laid.rect[0]), Math.min(y0, box.laid.rect[1]),
+      Math.max(x1, box.laid.rect[2]), Math.max(y1, box.laid.rect[3])], draw: (ctx) => {
+      ctx.fillStyle = `rgb(${bg.join(',')})`;
+      ctx.beginPath(); ctx.roundRect(x0, y0, x1 - x0, y1 - y0, radius); ctx.fill();
+      drawLettering(ctx, box.laid, { fill: dark ? [255, 255, 255] : [0, 0, 0], outline: null, outlineWidth: 0 }, font, 0, measurements);
+    } });
     drawn.push(box.area, box.laid.rect);
     Object.assign(entry, { dark, paint: box.area, room: [box.inner[2] - box.inner[0], box.inner[3] - box.inner[1]],
       size: box.laid.size, glyphPx: box.laid.size, textRect: box.laid.rect, wrap: cjk ? 'char' : 'word' });
     report?.push(entry);
   }
-  blend(page, W, H, Buffer.from(ctx.getImageData(0, 0, W, H).data), W, H, 0, 0);
+  // Tiles handle long strips and wide scans under the same pool budget. No await while borrowed.
+  const tileW = Math.min(W, 4096), tileH = Math.min(16384, Math.floor(PIXEL_BUDGET / (4 * tileW)));
+  for (let y = 0; y < H; y += tileH) for (let x = 0; x < W; x += tileW) {
+    const w = Math.min(tileW, W - x), h = Math.min(tileH, H - y);
+    const visible = commands.filter((command) => intersects(command.bounds, [x - 1, y - 1, x + w + 1, y + h + 1]));
+    if (!visible.length) continue;
+    const ctx = canvasFor(w, h).getContext('2d');
+    ctx.translate(-x, -y);
+    for (const command of visible) command.draw(ctx);
+    const data = ctx.getImageData(0, 0, w, h).data;
+    blend(page, W, H, Buffer.from(data.buffer, data.byteOffset, data.byteLength), w, h, x, y);
+    await yieldRegion();
+  }
   const output = sharp(page, { raw: { width: W, height: H, channels: 3 } });
   const buffer = await (format === 'png' ? output.png() : format === 'webp' ? output.webp({ quality: 88 }) : output.jpeg({ quality: 88, mozjpeg: true })).toBuffer();
   return { buffer, contentType: `image/${format}` };
