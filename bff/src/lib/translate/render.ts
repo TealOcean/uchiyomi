@@ -404,10 +404,27 @@ export interface RenderOptions {
  * translations, in reading order. Returns bytes in the page's own format. Appends one report entry per nonempty group
  * when requested, including groups left as drawn as sound effects or because no room holds text.
  */
-export async function renderPage(bytes: Buffer, regions: Region[], lang: string, fontDir: string, report?: GroupReport[], opts: RenderOptions = {}): Promise<{ buffer: Buffer; contentType: string }> {
+/**
+ * A box in whole pixels inside the page: start floored, end ceiled, so a box never shrinks into its lettering. sharp
+ * takes only integers, and the page-vision helper's boxes are decimals (OCR's always were whole).
+ */
+export function normalizeBox([x0, y0, x1, y1]: Region['box'], W: number, H: number): Region['box'] {
+  const clamp = (v: number, max: number) => Math.min(max, Math.max(0, v));
+  return [clamp(Math.floor(x0), W), clamp(Math.floor(y0), H), clamp(Math.ceil(x1), W), clamp(Math.ceil(y1), H)];
+}
+
+export async function renderPage(bytes: Buffer, input: Region[], lang: string, fontDir: string, report?: GroupReport[], opts: RenderOptions = {}): Promise<{ buffer: Buffer; contentType: string }> {
   await registerFonts(fontDir);
   const meta = await sharp(bytes).metadata();
   const W = meta.width ?? 0, H = meta.height ?? 0;
+  // Every box in whole pixels, once, so every later step and every caller gets it. opts.onArt holds the caller's
+  // objects, so it is asked through `original`.
+  const original = new Map<Region, Region>();
+  const regions = input.map((r) => {
+    const n = { ...r, box: normalizeBox(r.box, W, H), lines: r.lines?.map((l) => normalizeBox(l, W, H)) };
+    original.set(n, r);
+    return n;
+  });
   const floor = sizeFloor(W, H);
   const data = await sharp(bytes).removeAlpha().toColourspace('srgb').raw().toBuffer();
   const px: Px = { data, W, H };
@@ -423,7 +440,7 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
     const box = [Math.max(0, r.box[0]), Math.max(0, r.box[1]), Math.min(W, r.box[2]), Math.min(H, r.box[3])] as Region['box'];
     if (box[2] - box[0] < 6 || box[3] - box[1] < 6) continue;
     const bg = backgroundOf(px, box);
-    const onArt = opts.onArt?.has(r);
+    const onArt = opts.onArt?.has(original.get(r) ?? r);
     spots.push({ r, text, box, bg, mask: onArt ? null : bubbleMask(px, box, bg.rgb, regions.map((x) => x.box), r.letter, r.lines) });
   }
   // Texts in one bubble are drawn as one, in reading order.
@@ -469,7 +486,7 @@ export async function renderPage(bytes: Buffer, regions: Region[], lang: string,
       // Not in a closed bubble: a caption or a sound effect drawn on the art. A few characters (咚咚, ドン) are a sound
       // effect, left as drawn; anything longer is a caption, set in a rounded box.
       const { r } = first;
-      if (!opts.onArt?.has(r) && [...r.source.replace(/[\s.…!?！？。、~～-]/g, '')].length <= 3) {
+      if (!opts.onArt?.has(original.get(r) ?? r) && [...r.source.replace(/[\s.…!?！？。、~～-]/g, '')].length <= 3) {
         if (entry) entry.outcome = 'sfx-skip';
         continue;
       }
