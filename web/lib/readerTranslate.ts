@@ -30,3 +30,19 @@ export function translating(s: TranslateStatus | undefined, total: number): { do
   const done = Object.keys(s.pages).length;
   return done >= total ? null : { done, total };
 }
+
+/** The reader's "Clear translations" (2026-12-09): admins only, online, with a chapter open. */
+export function canClearTranslations(role: string | undefined, online: boolean, chapterId: string | undefined): boolean {
+  return role === 'admin' && online && !!chapterId;
+}
+
+/**
+ * Drops every stored translation of a chapter once the admin confirms; nothing is sent otherwise. The number cleared,
+ * or null when the confirmation was declined.
+ */
+export async function clearChapterTranslations(
+  post: (url: string, body: { confirm: true }) => Promise<{ cleared: number }>, bookId: string, confirm: () => boolean,
+): Promise<number | null> {
+  if (!confirm()) return null;
+  return (await post(`/api/admin/books/${encodeURIComponent(bookId)}/translations/clear`, { confirm: true })).cleared;
+}

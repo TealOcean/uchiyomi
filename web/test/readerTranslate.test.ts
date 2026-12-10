@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { translatedSrc, translating, type TranslateStatus } from '../lib/readerTranslate';
+import { canClearTranslations, clearChapterTranslations, translatedSrc, translating, type TranslateStatus } from '../lib/readerTranslate';
 
 const read = (p: string) => readFileSync(join(__dirname, '..', p), 'utf8');
 const st = (o: Partial<TranslateStatus> = {}): TranslateStatus => ({ available: true, problem: null, pages: {}, failed: [], pending: 0, ...o });
@@ -49,4 +49,37 @@ test('the switch shows only where the server offers it, and Admin → Settings o
   // The admin sees what Download costs before pressing it, and the row is gone where the server cannot run it.
   assert.match(row, /if \(!st \|\| st\.state === 'unsupported'\) return null;/);
   assert.match(row, /\{ size: bytes\(st\.need\), memory: bytes\(st\.ram\) \}/);
+});
+
+
+// Clear translations (2026-12-09): an admin drops a chapter's stored translations from the reader; nothing is
+// retranslated by the clear, only by reading on.
+test('only an online admin with a chapter may clear', () => {
+  assert.equal(canClearTranslations('admin', true, 'b1'), true);
+  assert.equal(canClearTranslations('user', true, 'b1'), false);
+  assert.equal(canClearTranslations(undefined, true, 'b1'), false);
+  assert.equal(canClearTranslations('admin', false, 'b1'), false);
+  assert.equal(canClearTranslations('admin', true, undefined), false);
+});
+
+test('a declined confirmation sends nothing', async () => {
+  const calls: unknown[] = [];
+  const out = await clearChapterTranslations(async (...a) => { calls.push(a); return { cleared: 1 }; }, 'b1', () => false);
+  assert.equal(out, null);
+  assert.deepEqual(calls, []);
+});
+
+test('a confirmed clear posts once to the chapter route', async () => {
+  const calls: unknown[] = [];
+  const out = await clearChapterTranslations(async (...a) => { calls.push(a); return { cleared: 7 }; }, 'b/1', () => true);
+  assert.equal(out, 7);
+  assert.deepEqual(calls, [['/api/admin/books/b%2F1/translations/clear', { confirm: true }]]);
+});
+
+test('the reader offers the clear to admins and re-asks only while translating', () => {
+  const page = read('app/reader/page.tsx');
+  assert.match(page, /onClearTranslations=\{canClearTranslations\(user\?\.role, serverOnline, activeChapter\?\.id\) \? clearTranslations : undefined\}/);
+  // After a clear the chapter's status is forgotten; a new translation is asked for only when the switch is on.
+  assert.match(page, /trAsked\.current\.delete\(id\);\n\s+setTrStatus\(\(cur\) => \{ const next = \{ \.\.\.cur \}; delete next\[id\]; return next; \}\);\n\s+if \(trOn\) askTranslation\(id, Math\.max\(1, pageInChapter\)\);/);
+  assert.match(read('components/ReaderSettings.tsx'), /\{onClearTranslations && \(/);
 });
