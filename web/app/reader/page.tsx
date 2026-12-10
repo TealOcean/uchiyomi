@@ -33,7 +33,7 @@ import { applyCover, clearCover } from '@/lib/theme';
 import { COLOR_FILTER, glide, loadDevicePrefs, saveDevicePrefs, type DevicePrefs } from '@/lib/readerDevice';
 import { ReaderPrefs, loadPrefs, savePrefs, loadSeriesPrefs, saveSeriesPrefs, syncPrefsFromServer, THEME_FILTER, loadSourcePrefs, saveSourcePrefs, clearSourcePrefs, globalPrefsChange, seriesPinChange, titleLook, mergePulled, rememberSeriesSource, seriesSourceOf, rememberSeriesType, seriesTypeOf, rememberLibraryLook, libraryLookOf, type LibraryLook } from '@/lib/readerPrefs';
 import { guessMode, type AutoGuess } from '@/lib/readerAuto';
-import { translatedSrc, translating, type TranslateStatus } from '@/lib/readerTranslate';
+import { canClearTranslations, clearChapterTranslations, translatedSrc, translating, type TranslateStatus } from '@/lib/readerTranslate';
 import { ReaderSettings } from '@/components/ReaderSettings';
 import { SectionTitle, useImgRetry, useRtl } from '@/components/ui';
 import { PageGrid } from '@/components/PageGrid';
@@ -1376,7 +1376,8 @@ function ReaderInner() {
     staleTime: 5 * 60 * 1000,
   });
   const activeChapter = chapters[flat[current]?.ci ?? 0];
-  const pageActionsOnline = showPages && serverReachableHint();
+  const serverOnline = serverReachableHint();
+  const pageActionsOnline = showPages && serverOnline;
   // Paged mode has no strip between chapters: crossing into another one says so, briefly, so a chapter with no title page is still
   // plainly a new chapter. (The webtoon column has its own divider.) Not on the first chapter opened, and not while the chapter's
   // own page is being jumped to.
@@ -2059,11 +2060,14 @@ function ReaderInner() {
   // page at a time, the latest ask first. While it still has pages of a chapter to do, the reader asks again every 5 s
   // (only while the tab is in view) for the pages done since, and a done page's address changes to the translated one.
   const trAsked = useRef<Set<string>>(new Set());
+  // Bumped by a clear: a status answer whose request went out before it is dropped, not merged back.
+  const trGen = useRef<Record<string, number>>({});
   const askTranslation = (id: string, from: number) => {
     if (trAsked.current.has(id)) return;
     trAsked.current.add(id);
+    const gen = trGen.current[id];
     api<TranslateStatus>(`/api/books/${encodeURIComponent(id)}/translations`, { method: 'POST', json: { lang: trLang, from } })
-      .then((st) => setTrStatus((cur) => ({ ...cur, [id]: st })))
+      .then((st) => { if (trGen.current[id] === gen) setTrStatus((cur) => ({ ...cur, [id]: st })); })
       .catch(() => { trAsked.current.delete(id); });
   };
   useEffect(() => {
@@ -2083,14 +2087,32 @@ function ReaderInner() {
     const t = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       for (const id of trPendingIds.split(' ')) {
+        const gen = trGen.current[id];
         api<TranslateStatus>(`/api/books/${encodeURIComponent(id)}/translations?lang=${encodeURIComponent(trLang)}`)
-          .then((st) => setTrStatus((cur) => ({ ...cur, [id]: st })))
+          .then((st) => { if (trGen.current[id] === gen) setTrStatus((cur) => ({ ...cur, [id]: st })); })
           .catch(() => {});
       }
     }, 5000);
     return () => clearInterval(t);
   }, [trPendingIds, trLang]);
   const trLine = trOn && activeChapter ? translating(trHere, activeChapter.pages.length) : null;
+  // Clear translations (admins, 2026-12-09): the chapter's stored translations go; its status is forgotten, and the page
+  // on screen is asked for again only while the switch is on (the rest follow as they are read).
+  const clearTranslations = () => {
+    const id = activeChapter?.id;
+    if (!id) return;
+    clearChapterTranslations((url, json) => api<{ cleared: number }>(url, { method: 'POST', json }), id,
+      () => window.confirm(tr('Clear this chapter\u2019s translations? They are made again as the pages are read.')))
+      .then((cleared) => {
+        if (cleared === null) return;
+        trGen.current[id] = (trGen.current[id] ?? 0) + 1;
+        trAsked.current.delete(id);
+        setTrStatus((cur) => { const next = { ...cur }; delete next[id]; return next; });
+        if (trOn) askTranslation(id, Math.max(1, pageInChapter));
+        toast(tr('Translations cleared.'), 'info');
+      })
+      .catch(() => toast(tr('Could not clear the translations'), 'error'));
+  };
 
   // ---- bookmarks ----
   // A bookmark is a note about a page, not a pointer to bytes, so it is keyed on (book, page) and survives
@@ -2635,6 +2657,7 @@ function ReaderInner() {
             onSpreadShift={applyShift}
             translate={translate}
             onTranslate={trOffer?.available ? applyTranslate : undefined}
+            onClearTranslations={canClearTranslations(user?.role, serverOnline, activeChapter?.id) ? clearTranslations : undefined}
             device={device}
             setDevice={setDevice}
             autoApplied={autoApplied}

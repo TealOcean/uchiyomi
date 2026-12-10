@@ -55,6 +55,7 @@ export function ReaderSettings({
   onSpreadShift,
   translate = false,
   onTranslate,
+  onClearTranslations,
   device,
   setDevice,
   autoApplied,
@@ -79,6 +80,8 @@ export function ReaderSettings({
    */
   translate?: boolean;
   onTranslate?: (v: boolean) => void;
+  /** Admins: drop this chapter's stored translations (2026-12-09). */
+  onClearTranslations?: () => void;
   /** This device's own settings (v0.61.0, lib/readerDevice.ts): kept in this browser, never synced. */
   device: DevicePrefs;
   setDevice: (p: Partial<DevicePrefs>) => void;
@@ -178,6 +181,17 @@ export function ReaderSettings({
               {tr('The server reads the speech bubbles and writes them in {language}, a page every few seconds from the one you are on. Remembered for this title.',
                 { language: LOCALES.find((l) => l.code === activeLocale())?.name ?? 'English' })}
             </p>
+            {onClearTranslations && (
+              <div className="mt-2 flex items-center justify-between gap-3" data-reader-translate-clear>
+                <span className="text-[11px] leading-snug text-fog-500">
+                  {tr('Deletes this chapter\u2019s stored translations; pages are translated again as they are read.')}
+                </span>
+                <button type="button" onClick={onClearTranslations}
+                  className="shrink-0 rounded-md border border-ink-600 px-2.5 py-1 text-xs text-fog-200 hover:bg-ink-700">
+                  {tr('Clear translations')}
+                </button>
+              </div>
+            )}
           </div>
         )}
 

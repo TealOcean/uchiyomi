@@ -1201,6 +1201,7 @@ GET    /api/admin/books/:id/page-cleanup
 POST   /api/admin/books/:id/page-cleanup
 GET    /api/admin/books/:id/page-rules
 PUT    /api/admin/books/:id/page-rules
+POST   /api/admin/books/:id/translations/clear
 GET    /api/offline/plan             GET    /api/series/:id/listing
 GET    /api/series/:id/groups        GET    /api/series/:id/versions
 GET    /api/series/:id/gaps
@@ -1336,6 +1337,12 @@ place and adds `missing: true`; a page may be both `missing` and `junk`, and a r
 missing placeholder. `GET /api/books/:id/download-manifest` copies the same optional `missing: true` onto
 each affected entry in `pages`, so offline readers preserve the evidence. A complete chapter has
 `missingPages: null` and no page-level `missing` keys.
+
+**Clearing a chapter's translations.** `POST /api/admin/books/:id/translations/clear` with `{confirm:true}` deletes
+every stored translation of the chapter, in every language and engine, with the page-vision helper's caption patches.
+It needs an admin account, applies the same chapter visibility gate (404), and answers `{cleared}`, the number of
+stored pages removed; a body without `confirm:true` is `400 bad_clear`. Nothing is retranslated: pages are translated
+again as they are read.
 
 **Reversible page cleanup (#354).** The four `/api/admin/books/:id/page-cleanup` and `page-rules` operations above
 require an admin account and admin token scope, with the same chapter visibility gate as reading. Cleanup GET
