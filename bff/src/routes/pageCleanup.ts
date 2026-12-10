@@ -67,6 +67,16 @@ export default async function pageCleanupRoutes(app: FastifyInstance) {
       }));
     } finally { claim.release(); }
   });
+  // Drops every stored translation of a chapter (every language and engine; the helper's caption patches cascade), so
+  // its pages are translated again as they are read. Nothing is retranslated here (owner, 2026-12-09: just clear).
+  app.post('/api/admin/books/:id/translations/clear', async (req, reply) => {
+    if (!z.object({ confirm: z.literal(true) }).safeParse(req.body).success)
+      return reply.code(400).send({ error: 'bad_clear', message: "Confirm clearing this chapter's translations." });
+    const { id } = req.params as { id: string };
+    await visibleBook(req, id);
+    const cleared = await q('DELETE FROM page_translations WHERE book_id = $1 RETURNING page', [id]);
+    return { cleared: cleared.length };
+  });
   app.get('/api/admin/books/:id/page-rules', async (req) => {
     const { id } = req.params as { id: string };
     const b = await visibleBook(req, id);
