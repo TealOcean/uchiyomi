@@ -184,16 +184,17 @@ test('caption reports follow drawing order with fallback boxes last', async () =
   assert.deepEqual(report.map((r) => [r.text, r.outcome]), [['ART', 'art'], ['BOXED', 'boxed']]);
 });
 
-test('a bubble fallback still goes through renderPage beside a canvas caption', async () => {
+test('a bubble fallback is boxed after the caption on art', async () => {
   const bubble = caption([30, 30, 50, 50], 'A bubble needing fallback', 'bubble');
   bubble.vision!.cls = 'bubble';
   bubble.vision!.shape = mask((x, y) => x >= 30 && x < 34 && y >= 30 && y < 34);
   const art = caption([170, 200, 600, 330], 'CANVAS', 'art');
   const { report } = await draw([bubble, art], [await patch(art, 128)]);
   assert.equal(report.length, 2);
-  const legacy = report.find((r) => r.text === bubble.text)!, canvas = report.find((r) => r.text === art.text)!;
-  assert.equal(legacy.outcome, 'boxed'); assert.equal(canvas.outcome, 'art');
-  assert.ok(!intersects(canvas.textRect!, legacy.paint!));
+  const boxed = report.find((r) => r.text === bubble.text)!, canvas = report.find((r) => r.text === art.text)!;
+  assert.equal(boxed.outcome, 'boxed'); assert.equal(canvas.outcome, 'art');
+  assert.deepEqual(report.map((r) => r.text), [art.text, bubble.text]);
+  assert.ok(!intersects(canvas.textRect!, boxed.paint!));
 });
 
 test('canvas captions keep JPEG and WebP page formats and dimensions', async () => {

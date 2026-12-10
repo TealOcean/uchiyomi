@@ -21,8 +21,9 @@ import type { VisionData } from './vision';
  * by an older version is not served as current. The translations themselves are kept (pages.ts PIPELINE_VERSION).
  * 3: rooms chosen before painting, non-bubble shapes refused, rooms grown from the text, tighter grouping, size floor.
  * 4: helper bubbles also erase their text blocks' boxes, so lettering the ink mask missed doesn't show under the English.
+ * 5: helper pages drawn entirely with canvas: bubbles laid out in their shape, captions on the art (workstream E).
  */
-export const RENDER_VERSION = 4;
+export const RENDER_VERSION = 5;
 
 export interface Region {
   box: [number, number, number, number];
