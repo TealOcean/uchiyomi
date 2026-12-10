@@ -764,3 +764,23 @@ test('a padded letter size does not prevent an unscaled fit at nine pixels', asy
   assert.equal(choice.fits, true, 'size nine fits without scaling, regardless of the padded original letter size');
 });
 
+
+test('decimal boxes, as the page-vision helper gives them, draw without error and grow outward', async () => {
+  // render.ts hands boxes to sharp, which only takes whole pixels; the helper's boxes are decimals (live, 2026-12-09).
+  const report: GroupReport[] = [];
+  const out = await renderPage(await page({ bubble: true }), [
+    region({ box: [130.4, 120.6, 269.3, 179.2], lines: [[135.7, 125.2, 264.9, 139.8]] }),
+    region({ box: [0.6, 0.4, 50.5, 30.5], text: 'A long caption. '.repeat(100) }),
+    region({ box: [349.2, 269.9, 399.7, 299.6], text: 'Edge' }),
+  ], 'en', FIXTURE_FONTS, report);
+  assert.deepEqual([(await sharp(out.buffer).metadata()).width, (await sharp(out.buffer).metadata()).height], [W, H]);
+  for (const e of report) for (const r of [e.paint, e.room, e.textRect]) {
+    if (Array.isArray(r)) for (const v of r) assert.ok(Number.isInteger(v), `${e.text}: ${r}`);
+  }
+});
+
+test('normalizeBox floors the start, ceils the end and clamps to the page', () => {
+  assert.deepEqual(renderer.normalizeBox([130.4, 120.6, 269.3, 179.2], W, H), [130, 120, 270, 180]);
+  assert.deepEqual(renderer.normalizeBox([-0.5, -3, 400.2, 300.9], W, H), [0, 0, W, H]);
+  assert.deepEqual(renderer.normalizeBox([10, 20, 30, 40], W, H), [10, 20, 30, 40]);
+});

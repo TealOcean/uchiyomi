@@ -191,3 +191,16 @@ test('a page with helper regions goes through the helper renderer', async () => 
     [region({ text: 'BOOM', source: 'ドドドドドドドド', vision: vision('sfx') })], [], 'en', FONTS);
   assert.equal(differing(await rawOf(out.buffer), beforeRaw), 0, 'render.ts would have boxed this long reading');
 });
+
+test('helper regions with decimal boxes (as the helper gives them) are drawn, not refused', async () => {
+  // Live, 2026-12-09: render.ts passed a caption's decimal box to sharp, which takes only integers, so the page was a 500.
+  const before = await encode(pageRaw({ art: true }));
+  const report: GroupReport[] = [];
+  const out = await renderVisionPage(before, [region({ box: [135.4, 125.6, 264.7, 174.2],
+    lines: BARS.map(([a, b, c, d]) => [a + 0.3, b + 0.6, c + 0.2, d + 0.7] as Box), text: 'This is a caption',
+    vision: vision('caption') })], [await greenPatch()], 'en', FONTS, report);
+  assert.equal(report.length, 1);
+  assert.equal(report[0].outcome, 'fit');
+  for (const v of [...report[0].paint!, ...report[0].textRect!]) assert.ok(Number.isInteger(v));
+  assert.ok(isGreen(await rawOf(out.buffer), 100, 100), 'the patch is still pasted');
+});
