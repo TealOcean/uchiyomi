@@ -2369,7 +2369,11 @@ function ReaderInner() {
                 className={`relative h-full w-full shrink-0 snap-center snap-always ${widthOnly ? 'hide-scrollbar overflow-y-auto overscroll-y-contain' : 'overflow-hidden'}`}>
                 {/* The clip stays put and the page inside it is what a zoomed drag moves (panBy): a zoomed page used to spill
                     over its neighbours, and could not be dragged to its edges at all. */}
-                <div className={`flex ${widthOnly ? 'min-h-full items-start' : 'h-full items-center'} w-full justify-center${isJoined ? '' : ' gap-1'}`} dir={isJoined || !pagedRtl ? 'ltr' : 'rtl'}
+                {/* `[container-type:size]`: a page in a box of its own (the ordinary page, a page waiting for its margins) is
+                    capped by this row's size in cq units, exactly as it was by percentages as a bare flex item, while its box
+                    shrinks to it, so the translating sign covers the drawn page and nothing else. Never under Fit width: that
+                    row grows with its page, and size containment would collapse it. */}
+                <div className={`flex ${widthOnly ? 'min-h-full items-start' : 'h-full items-center [container-type:size]'} w-full justify-center${isJoined ? '' : ' gap-1'}`} dir={isJoined || !pagedRtl ? 'ltr' : 'rtl'}
                   data-pair-zoom={pairZoom ? s : undefined}
                   style={widthOnly ? { width: `${zoom * 100}%` } : zoom > 1 ? { translate: 'var(--pan-x, 0px) var(--pan-y, 0px)', ...(pairZoom ? { scale: `${zoom}` } : {}) } : undefined}>
                 {turnedPair ? (
@@ -2385,7 +2389,7 @@ function ReaderInner() {
                   // A placeholder page gets a box of its own so the caption sits over THAT page and not over
                   // the whole spread. `h-full` on the box is what keeps the image's `max-h-full` meaningful:
                   // a percentage max-height against an auto-height parent is no limit at all, and the page
-                  // would overflow the slide. Ordinary pages below take the same box, for the translating sign.
+                  // would overflow the slide. Ordinary pages below get a box of their own, sized another way (cq units).
                   if (p.missing) {
                     return (
                       <div key={p.key} className={`relative flex ${widthOnly ? 'h-auto' : 'h-full'} items-center justify-center ${idxs.length === 2 ? 'max-w-[50%]' : 'max-w-full'}`}
@@ -2417,11 +2421,11 @@ function ReaderInner() {
                     const w = p.width || box?.w;
                     const h = p.height || box?.h;
                     if (!(w && h)) {
-                      // The box takes the size the bare image had -- under Fit width the width, otherwise the missing
-                      // page's box above -- and the image fills it, so the translating sign covers the page.
+                      // The box is the image's own size: under Fit width it takes the width the bare image had and the image
+                      // fills it; otherwise it shrinks to the image, capped by the row as the bare image was (cq units).
                       return <SlidePending onRetry={refreshEditedPages} key={p.key} src={srcFor(i)!} alt={tr('Page {n}', { n: p.number })} zoom={pageZoom} onLoaded={loaded} filter={imgFilter}
-                        boxClassName={widthOnly ? `relative shrink-0 ${idxs.length === 2 ? 'w-1/2' : 'w-full'}` : `relative flex h-full items-center justify-center ${idxs.length === 2 ? 'max-w-[50%]' : 'max-w-full'}`}
-                        className={widthOnly ? 'block h-auto w-full' : 'max-h-full max-w-full object-contain'} translating={trPage(chapters[p.ci], p.number)} />;
+                        boxClassName={widthOnly ? `relative shrink-0 ${idxs.length === 2 ? 'w-1/2' : 'w-full'}` : 'relative'}
+                        className={widthOnly ? 'block h-auto w-full' : `block max-h-[100cqh] object-contain ${idxs.length === 2 ? 'max-w-[50cqw]' : 'max-w-[100cqw]'}`} translating={trPage(chapters[p.ci], p.number)} />;
                     }
                     let region: Region = box?.all ?? WHOLE;
                     let pending = cropOn && box === undefined;
@@ -2438,13 +2442,15 @@ function ReaderInner() {
                       region={region} area={shown.length === 2 ? { w: pageArea.w / 2 - (isJoined ? 0 : 2), h: pageArea.h } : pageArea} zoom={pageZoom} widthOnly={widthOnly}
                       pending={pending} onLoaded={loaded} filter={imgFilter} trimmed={region.l} translating={trPage(chapters[p.ci], p.number)} />;
                   }
-                  // The translating sign needs a box round the page: the missing page's box above (never Fit width here,
-                  // which is drawn by SlideRegion or SlidePending), always mounted so the sign never remounts the image.
+                  // A box round the page for the translating sign, exactly the image's size: it shrinks to the image, and the
+                  // image's caps are the row's height and width in cq units -- what max-h-full and max-w-[50%] / max-w-full
+                  // were for the bare image -- so the page is the size and place it always was. Never Fit width here (that
+                  // is drawn by SlideRegion or SlidePending). Always mounted, so the sign never remounts the image.
                   return (
-                    <div key={p.key} className={`relative flex h-full items-center justify-center ${idxs.length === 2 ? 'max-w-[50%]' : 'max-w-full'}`}
+                    <div key={p.key} className="relative"
                       style={{ transform: pageZoom !== 1 ? `scale(${pageZoom})` : undefined }}>
                       <ReaderImg onRetry={refreshEditedPages} src={srcFor(i)!} alt={tr('Page {n}', { n: p.number })}
-                        className="max-h-full max-w-full object-contain" filter={imgFilter} />
+                        className={`block max-h-[100cqh] object-contain ${idxs.length === 2 ? 'max-w-[50cqw]' : 'max-w-[100cqw]'}`} filter={imgFilter} />
                       <TranslatingOverlay show={trPage(chapters[p.ci], p.number)} />
                     </div>
                   );

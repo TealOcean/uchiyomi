@@ -119,3 +119,16 @@ test('every page the reader draws can carry the translating sign, and a download
   // The ordinary paged page (the bare ReaderImg) gets the overlay too.
   assert.match(page, /<TranslatingOverlay /);
 });
+
+test('the translating sign on an ordinary paged page covers the drawn image, not the slide, and the image keeps its size', () => {
+  const page = read('app/reader/page.tsx');
+  // The page row is the size container the image's caps are measured against: 100cqh is the max-h-full it had as a bare
+  // flex item, 50cqw / 100cqw its max-w-[50%] / max-w-full. Fit width grows the row with its page, so it is no container.
+  assert.match(page, /\$\{widthOnly \? 'min-h-full items-start' : 'h-full items-center \[container-type:size\]'\}/);
+  const img = /className=\{`block max-h-\[100cqh\] object-contain \$\{idxs\.length === 2 \? 'max-w-\[50cqw\]' : 'max-w-\[100cqw\]'\}`\}/;
+  // The ordinary page: a box that shrinks to the image (no h-full, which made it as tall as the slide), the sign in it.
+  // Reintroduce the missing page's `h-full` box and the sweep and pill land in the bars above and below a page.
+  assert.match(page, new RegExp(String.raw`<div key=\{p\.key\} className="relative"\s+style=\{\{ transform: pageZoom !== 1 \? \`scale\(\$\{pageZoom\}\)\` : undefined \}\}>\s*<ReaderImg [^>]*` + img.source + String.raw`[^>]*\/>\s*<TranslatingOverlay `));
+  // A page still waiting for its margins: the same box and image outside Fit width.
+  assert.match(page, /boxClassName=\{widthOnly \? `relative shrink-0 \$\{idxs\.length === 2 \? 'w-1\/2' : 'w-full'\}` : 'relative'\}\s*className=\{widthOnly \? 'block h-auto w-full' : `block max-h-\[100cqh\] object-contain \$\{idxs\.length === 2 \? 'max-w-\[50cqw\]' : 'max-w-\[100cqw\]'\}`\}/);
+});
