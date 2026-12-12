@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { canClearTranslations, clearChapterTranslations, isTranslationSwap, pageTranslating, translatedSrc, translating, type TranslateStatus } from '../lib/readerTranslate';
+import { askBackFrom, canClearTranslations, clearChapterTranslations, isTranslationSwap, pageTranslating, translatedSrc, translating, type TranslateStatus } from '../lib/readerTranslate';
 
 const read = (p: string) => readFileSync(join(__dirname, '..', p), 'utf8');
 const st = (o: Partial<TranslateStatus> = {}): TranslateStatus => ({ available: true, problem: null, pages: {}, failed: [], pending: 0, ...o });
@@ -91,7 +91,9 @@ test('a status answer sent before a clear never puts the cleared stamps back', (
   assert.match(page, /const trGen = useRef<Record<string, number>>\(\{\}\);/);
   assert.match(page, /trGen\.current\[id\] = \(trGen\.current\[id\] \?\? 0\) \+ 1;/);
   // Every status answer is kept only if no clear happened since its request went out.
-  assert.equal((page.match(/const gen = trGen\.current\[id\];/g) ?? []).length, 2);
+  // The third is the ask after going back (2026-12-12), whose guard returns early; its own test pins that shape.
+  assert.equal((page.match(/const gen = trGen\.current\[id\];/g) ?? []).length, 3);
+  assert.equal((page.match(/if \(trGen\.current\[id\] !== gen\) return;/g) ?? []).length, 1);
   assert.equal((page.match(/if \(trGen\.current\[id\] === gen\) setTrStatus\(\(cur\) => \(\{ \.\.\.cur, \[id\]: st \}\)\);/g) ?? []).length, 2);
 });
 
@@ -159,4 +161,23 @@ test('I3: a page before the one the chapter was asked from shows no sign, since 
   assert.match(page, /trAsked\.current\.add\(id\);\s*trFrom\.current\[id\] = from;/);
   assert.match(page, /delete trFrom\.current\[id\];\s*trAsked\.current\.delete\(id\);/);
   assert.match(page, /pageTranslating\(trStatus\[ch\.id\], n, trOn && !ch\.offline, trFrom\.current\[ch\.id\]\)/);
+});
+
+test('going back before the page a chapter was asked from asks again from there, so those pages are translated too', () => {
+  // Owner, 2026-12-12: opened at page 25, went back to 17, which got no sign; the server had never queued it.
+  assert.equal(askBackFrom(25, 17), 17, 'before from: ask from here');
+  assert.equal(askBackFrom(25, 25), null, 'at from: already queued');
+  assert.equal(askBackFrom(25, 93), null, 'after from: already queued');
+  assert.equal(askBackFrom(undefined, 17), null, 'not asked yet: the first ask covers it');
+  assert.equal(askBackFrom(25, 0), null, 'no page yet');
+  const page = read('app/reader/page.tsx');
+  const body = page.slice(page.indexOf('const back = askBackFrom('));
+  // Asked once the page settles (a quick scrub back sends one request), from the page on screen, and the remembered
+  // `from` moves down only once the server took it, so a failed ask keeps the sign off pages it never queued.
+  assert.match(body, /^const back = askBackFrom\(trFrom\.current\[id\], pageInChapter\);/);
+  assert.match(body, /setTimeout\(/);
+  assert.match(body, /method: 'POST', json: \{ lang: trLang, from: back \}/);
+  assert.match(body, /\.then\(\(st\) => \{\s*if \(trGen\.current\[id\] !== gen\) return;\s*trFrom\.current\[id\] = Math\.min\(trFrom\.current\[id\] \?\? back, back\);/);
+  assert.match(body, /return \(\) => clearTimeout\(t\);/);
+  assert.match(page, /\}, \[trOn, activeChapter\?\.id, pageInChapter, trLang\]\);/);
 });

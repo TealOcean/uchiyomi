@@ -33,7 +33,7 @@ import { applyCover, clearCover } from '@/lib/theme';
 import { COLOR_FILTER, glide, loadDevicePrefs, saveDevicePrefs, type DevicePrefs } from '@/lib/readerDevice';
 import { ReaderPrefs, loadPrefs, savePrefs, loadSeriesPrefs, saveSeriesPrefs, syncPrefsFromServer, THEME_FILTER, loadSourcePrefs, saveSourcePrefs, clearSourcePrefs, globalPrefsChange, seriesPinChange, titleLook, mergePulled, rememberSeriesSource, seriesSourceOf, rememberSeriesType, seriesTypeOf, rememberLibraryLook, libraryLookOf, type LibraryLook } from '@/lib/readerPrefs';
 import { guessMode, type AutoGuess } from '@/lib/readerAuto';
-import { canClearTranslations, clearChapterTranslations, pageTranslating, translatedSrc, translating, type TranslateStatus } from '@/lib/readerTranslate';
+import { askBackFrom, canClearTranslations, clearChapterTranslations, pageTranslating, translatedSrc, translating, type TranslateStatus } from '@/lib/readerTranslate';
 import { ReaderSettings } from '@/components/ReaderSettings';
 import { SectionTitle, useImgRetry, useRtl } from '@/components/ui';
 import { PageGrid } from '@/components/PageGrid';
@@ -2081,6 +2081,26 @@ function ReaderInner() {
     askTranslation(activeChapter.id, Math.max(1, pageInChapter));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trOn, activeChapter?.id]);
+  // Back before the page the chapter was asked from (2026-12-12): ask again from here once the page settles, so a quick
+  // scrub back sends one request. The server keeps the pages already done and puts the rest from here on first.
+  useEffect(() => {
+    if (!trOn || !activeChapter || activeChapter.offline) return;
+    const id = activeChapter.id;
+    const back = askBackFrom(trFrom.current[id], pageInChapter);
+    if (back === null) return;
+    const t = setTimeout(() => {
+      const gen = trGen.current[id];
+      api<TranslateStatus>(`/api/books/${encodeURIComponent(id)}/translations`, { method: 'POST', json: { lang: trLang, from: back } })
+        .then((st) => {
+          if (trGen.current[id] !== gen) return;
+          trFrom.current[id] = Math.min(trFrom.current[id] ?? back, back);
+          setTrStatus((cur) => ({ ...cur, [id]: st }));
+        })
+        .catch(() => {});
+    }, 600);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trOn, activeChapter?.id, pageInChapter, trLang]);
   const trHere = activeChapter ? trStatus[activeChapter.id] : undefined;
   useEffect(() => {
     if (!trOn || !nextId || !trHere || trHere.pending > 0) return;
