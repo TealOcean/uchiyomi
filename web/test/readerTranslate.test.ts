@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { canClearTranslations, clearChapterTranslations, translatedSrc, translating, type TranslateStatus } from '../lib/readerTranslate';
+import { canClearTranslations, clearChapterTranslations, isTranslationSwap, pageTranslating, translatedSrc, translating, type TranslateStatus } from '../lib/readerTranslate';
 
 const read = (p: string) => readFileSync(join(__dirname, '..', p), 'utf8');
 const st = (o: Partial<TranslateStatus> = {}): TranslateStatus => ({ available: true, problem: null, pages: {}, failed: [], pending: 0, ...o });
@@ -93,4 +93,70 @@ test('a status answer sent before a clear never puts the cleared stamps back', (
   // Every status answer is kept only if no clear happened since its request went out.
   assert.equal((page.match(/const gen = trGen\.current\[id\];/g) ?? []).length, 2);
   assert.equal((page.match(/if \(trGen\.current\[id\] === gen\) setTrStatus\(\(cur\) => \(\{ \.\.\.cur, \[id\]: st \}\)\);/g) ?? []).length, 2);
+});
+
+test('a page shows the translating sign only while its translation is still coming', () => {
+  const waiting = st({ pages: { 1: 'a' }, failed: [3], pending: 2 });
+  assert.equal(pageTranslating(waiting, 2, true), true, 'not done, chapter still queued');
+  assert.equal(pageTranslating(waiting, 1, true), false, 'already translated');
+  assert.equal(pageTranslating(waiting, 3, true), false, 'failed');
+  assert.equal(pageTranslating(waiting, 2, false), false, 'translated pages off');
+  assert.equal(pageTranslating(st({ pending: 2, problem: 'not enough memory' }), 2, true), false, 'the server stopped');
+  assert.equal(pageTranslating(st({ pending: 0 }), 2, true), false, 'queue empty');
+  assert.equal(pageTranslating(st({ available: false, pending: 2 }), 2, true), false, 'not offered');
+  assert.equal(pageTranslating(undefined, 2, true), false, 'not asked yet');
+});
+
+test('every page the reader draws can carry the translating sign, and a downloaded chapter never does', () => {
+  const page = read('app/reader/page.tsx');
+  assert.match(page, /pageTranslating\(trStatus\[[^\]]+\], [^,]+, trOn && !\w+\.offline[,)]/);
+  const row = read('components/ReaderPage.tsx');
+  for (const name of ['ReaderPageRow', 'SlideRegion', 'SlidePending', 'SlideTurned', 'SlideTurnedPair']) {
+    const body = row.slice(row.indexOf(`function ${name}`));
+    assert.match(body.slice(0, 4000), /translating/, `${name} takes the prop`);
+  }
+  assert.equal((row.match(/<TranslatingOverlay /g) ?? []).length >= 5, true, 'drawn in each');
+  // The ordinary paged page (the bare ReaderImg) gets the overlay too.
+  assert.match(page, /<TranslatingOverlay /);
+});
+
+test('the translating sign on an ordinary paged page covers the drawn image, not the slide, and the image keeps its size', () => {
+  const page = read('app/reader/page.tsx');
+  // The page row is the size container the image's caps are measured against: 100cqh is the max-h-full it had as a bare
+  // flex item, 50cqw / 100cqw its max-w-[50%] / max-w-full. Fit width grows the row with its page, so it is no container.
+  assert.match(page, /\$\{widthOnly \? 'min-h-full items-start' : 'h-full items-center \[container-type:size\]'\}/);
+  const img = /className=\{`block max-h-\[100cqh\] object-contain \$\{idxs\.length === 2 \? 'max-w-\[50cqw\]' : 'max-w-\[100cqw\]'\}`\}/;
+  // The ordinary page: a box that shrinks to the image (no h-full, which made it as tall as the slide), the sign in it.
+  // Reintroduce the missing page's `h-full` box and the sweep and pill land in the bars above and below a page.
+  assert.match(page, new RegExp(String.raw`<div key=\{p\.key\} className="relative"\s+style=\{\{ transform: pageZoom !== 1 \? \`scale\(\$\{pageZoom\}\)\` : undefined \}\}>\s*<ReaderImg [^>]*` + img.source + String.raw`[^>]*\/>\s*<TranslatingOverlay `));
+  // A page still waiting for its margins: the same box and image outside Fit width.
+  assert.match(page, /boxClassName=\{widthOnly \? `relative shrink-0 \$\{idxs\.length === 2 \? 'w-1\/2' : 'w-full'\}` : 'relative'\}\s*className=\{widthOnly \? 'block h-auto w-full' : `block max-h-\[100cqh\] object-contain \$\{idxs\.length === 2 \? 'max-w-\[50cqw\]' : 'max-w-\[100cqw\]'\}`\}/);
+});
+
+test('only the swap to a translated page waits for the new image; any other change of address is at once', () => {
+  assert.equal(isTranslationSwap('/img/books/b_1/page/3', '/img/books/b_1/page/3?tl=en&tv=17'), true);
+  assert.equal(isTranslationSwap('/img/books/b_1/page/3?fit=1080', '/img/books/b_1/page/3?fit=1080&tl=en&tv=17'), true);
+  assert.equal(isTranslationSwap('/img/books/b_1/page/3?fit=1080', '/img/books/b_1/page/3?fit=1440'), false, 'fit width');
+  assert.equal(isTranslationSwap('/img/books/b_1/page/3', '/img/books/b_1/page/4?tl=en&tv=17'), false, 'another page');
+  const img = read('components/ReaderPage.tsx');
+  const body = img.slice(img.indexOf('export function ReaderImg'));
+  assert.match(body, /isTranslationSwap\(/);
+  // A translated image that fails to preload falls through to the new address, so the <img> loads it itself and the
+  // usual retry applies; the original is not kept for good.
+  assert.match(body, /\}\s*\},\s*\(\) => \{\s*if \(live\) setHeld\(src\)/);
+});
+
+test('I3: a page before the one the chapter was asked from shows no sign, since the server never queued it', () => {
+  const waiting = st({ pages: { 5: 'a' }, pending: 4 });
+  assert.equal(pageTranslating(waiting, 3, true, 4), false, 'below from: not queued');
+  assert.equal(pageTranslating(waiting, 4, true, 4), true, 'from itself');
+  assert.equal(pageTranslating(waiting, 6, true, 4), true, 'after from');
+  assert.equal(pageTranslating(waiting, 5, true, 4), false, 'after from, done');
+  assert.equal(pageTranslating(waiting, 1, true), true, 'from unknown: as before');
+  const page = read('app/reader/page.tsx');
+  // Remembered per chapter where the ask goes out, forgotten where trAsked is, and handed to pageTranslating.
+  assert.match(page, /const trFrom = useRef<Record<string, number>>\(\{\}\);/);
+  assert.match(page, /trAsked\.current\.add\(id\);\s*trFrom\.current\[id\] = from;/);
+  assert.match(page, /delete trFrom\.current\[id\];\s*trAsked\.current\.delete\(id\);/);
+  assert.match(page, /pageTranslating\(trStatus\[ch\.id\], n, trOn && !ch\.offline, trFrom\.current\[ch\.id\]\)/);
 });

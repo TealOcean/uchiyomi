@@ -24,11 +24,30 @@ export function translatedSrc(src: string, lang: string, stamp: string | undefin
   return `${src}${src.includes('?') ? '&' : '?'}tl=${encodeURIComponent(lang)}&tv=${encodeURIComponent(stamp)}`;
 }
 
+/** Whether `next` is `prev` with a translation's `tl` and `tv` added and nothing else changed: the one change of
+ *  address the reader waits on (the new image loads first). Any other change, such as another page or fit width, is false. */
+export function isTranslationSwap(prev: string, next: string): boolean {
+  const sep = prev.includes('?') ? '&' : '?';
+  return next.startsWith(`${prev}${sep}tl=`) && /^tl=[^&]+&tv=[^&]+$/.test(next.slice(prev.length + 1));
+}
+
 /** How many of a chapter's pages are translated, while the server is still at it; null once it has finished or stopped. */
 export function translating(s: TranslateStatus | undefined, total: number): { done: number; total: number } | null {
   if (!s?.available || s.pending <= 0 || total <= 0) return null;
   const done = Object.keys(s.pages).length;
   return done >= total ? null : { done, total };
+}
+
+/**
+ * Whether a page shows the "translating" sign over its original (translating-page animation, 2026-12-11): the reader
+ * has the setting on, the server offers translations and has not stopped, it still has pages of the chapter to do, and
+ * this page is neither translated nor failed. `from` is the page the chapter was asked from (the server queues only `from`
+ * to the end), so a page before it gets no sign; left out, every page counts.
+ */
+export function pageTranslating(s: TranslateStatus | undefined, page: number, on: boolean, from?: number): boolean {
+  if (!on || !s?.available || s.problem !== null || s.pending <= 0) return false;
+  if (from !== undefined && page < from) return false;
+  return !s.pages[page] && !s.failed.includes(page);
 }
 
 /** The reader's "Clear translations" (2026-12-09): admins only, online, with a chapter open. */
