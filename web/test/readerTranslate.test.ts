@@ -106,3 +106,16 @@ test('a page shows the translating sign only while its translation is still comi
   assert.equal(pageTranslating(st({ available: false, pending: 2 }), 2, true), false, 'not offered');
   assert.equal(pageTranslating(undefined, 2, true), false, 'not asked yet');
 });
+
+test('every page the reader draws can carry the translating sign, and a downloaded chapter never does', () => {
+  const page = read('app/reader/page.tsx');
+  assert.match(page, /pageTranslating\(trStatus\[[^\]]+\], [^,]+, trOn && !\w+\.offline\)/);
+  const row = read('components/ReaderPage.tsx');
+  for (const name of ['ReaderPageRow', 'SlideRegion', 'SlidePending', 'SlideTurned', 'SlideTurnedPair']) {
+    const body = row.slice(row.indexOf(`function ${name}`));
+    assert.match(body.slice(0, 4000), /translating/, `${name} takes the prop`);
+  }
+  assert.equal((row.match(/<TranslatingOverlay /g) ?? []).length >= 5, true, 'drawn in each');
+  // The ordinary paged page (the bare ReaderImg) gets the overlay too.
+  assert.match(page, /<TranslatingOverlay /);
+});

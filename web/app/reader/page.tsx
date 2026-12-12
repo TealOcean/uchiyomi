@@ -33,7 +33,7 @@ import { applyCover, clearCover } from '@/lib/theme';
 import { COLOR_FILTER, glide, loadDevicePrefs, saveDevicePrefs, type DevicePrefs } from '@/lib/readerDevice';
 import { ReaderPrefs, loadPrefs, savePrefs, loadSeriesPrefs, saveSeriesPrefs, syncPrefsFromServer, THEME_FILTER, loadSourcePrefs, saveSourcePrefs, clearSourcePrefs, globalPrefsChange, seriesPinChange, titleLook, mergePulled, rememberSeriesSource, seriesSourceOf, rememberSeriesType, seriesTypeOf, rememberLibraryLook, libraryLookOf, type LibraryLook } from '@/lib/readerPrefs';
 import { guessMode, type AutoGuess } from '@/lib/readerAuto';
-import { canClearTranslations, clearChapterTranslations, translatedSrc, translating, type TranslateStatus } from '@/lib/readerTranslate';
+import { canClearTranslations, clearChapterTranslations, pageTranslating, translatedSrc, translating, type TranslateStatus } from '@/lib/readerTranslate';
 import { ReaderSettings } from '@/components/ReaderSettings';
 import { SectionTitle, useImgRetry, useRtl } from '@/components/ui';
 import { PageGrid } from '@/components/PageGrid';
@@ -44,6 +44,7 @@ import { NextInStory } from '@/components/RelatedRail';
 import { IcChevronLeft, IcChevronRight, IcSliders, IcGrid, IcComment } from '@/components/icons';
 import { SEAM_H, useChapterTalk, useTalkOn } from '@/lib/comments';
 import { ChapterTalkSheet, TalkKey, TalkStrip } from '@/components/ChapterTalk';
+import { TranslatingOverlay } from '@/components/TranslatingOverlay';
 import { ReaderImg, MissingCaption, ReaderPageRow, SlidePending, SlideRegion, SlideTurned, SlideTurnedPair, DIVIDER_H, measurePage } from '@/components/ReaderPage';
 import { CHAPTER_SAMPLE, LEFT_HALF, RIGHT_HALF, WHOLE, chapterSideCrop, halfCrop, pairCrop, type Region } from '@/lib/readerCrop';
 import { t as tr } from '@/lib/i18n';
@@ -241,6 +242,8 @@ function ReaderInner() {
   const trOn = translate && !!trOffer?.available;
   const trLang = activeLocale();
   const [trStatus, setTrStatus] = useState<Record<string, TranslateStatus>>({});
+  /** Whether a page shows the translating sign: never on a downloaded chapter, which is drawn from this device's copy. */
+  const trPage = (ch: Chapter | undefined, n: number) => !!ch && pageTranslating(trStatus[ch.id], n, trOn && !ch.offline);
   /**
    * One page of the pair on screen brought into frame (#232 by a tap, #261 by the `focus` key): the slide then shows that
    * page alone. Only ever a view of a slide that holds two pages, so nothing that counts pages -- progress, the counter,
@@ -2326,6 +2329,7 @@ function ReaderInner() {
                 missingSource={p.missing ? sourceNameOf(chapters[p.ci]?.sourceId) : null}
                 wide={!p.missing && isWide(p) ? wideMode : 'whole'} rightFirst={rightFirst}
                 crop={rowCrop(p, !p.missing && isWide(p) ? wideMode : 'whole')} imgFilter={imgFilter}
+                translating={trPage(chapters[p.ci], p.number)}
                 onLoaded={prefs.cropBorders ? onPageLoad : undefined} onRetry={refreshEditedPages}
                 onExpand={expandPage} onCollapse={collapsePage} />
             ))}
@@ -2372,7 +2376,8 @@ function ReaderInner() {
                   // Both pages, or neither: half a spread turned on its side is no page at all.
                   shown.every((i) => activeSet.has(i) && srcFor(i) && flat[i].width && flat[i].height)
                     ? <SlideTurnedPair onRetry={refreshEditedPages} pages={shown.map((i) => ({ src: srcFor(i)!, alt: tr('Page {n}', { n: flat[i].number }), width: flat[i].width!, height: flat[i].height! }))}
-                        area={pageArea} zoom={pageZoom} widthOnly={widthOnly} filter={imgFilter} />
+                        area={pageArea} zoom={pageZoom} widthOnly={widthOnly} filter={imgFilter}
+                        translating={shown.some((i) => trPage(chapters[flat[i].ci], flat[i].number))} />
                     : shown.map((i) => <span key={flat[i].key} className="text-ink-600">{flat[i].number}</span>)
                 ) : shown.map((i) => {
                   const p = flat[i];
@@ -2380,7 +2385,7 @@ function ReaderInner() {
                   // A placeholder page gets a box of its own so the caption sits over THAT page and not over
                   // the whole spread. `h-full` on the box is what keeps the image's `max-h-full` meaningful:
                   // a percentage max-height against an auto-height parent is no limit at all, and the page
-                  // would overflow the slide. Ordinary pages keep the bare <img>, byte for byte as before.
+                  // would overflow the slide. Ordinary pages below take the same box, for the translating sign.
                   if (p.missing) {
                     return (
                       <div key={p.key} className={`relative flex ${widthOnly ? 'h-auto' : 'h-full'} items-center justify-center ${idxs.length === 2 ? 'max-w-[50%]' : 'max-w-full'}`}
@@ -2402,18 +2407,21 @@ function ReaderInner() {
                     return <SlideRegion onRetry={refreshEditedPages} key={p.key} src={srcFor(i)!} alt={tr('Page {n}', { n: p.number })} width={p.width} height={p.height}
                       region={cropOn ? halfCrop(halfOf, box?.all ?? WHOLE) : halfOf === 'left' ? LEFT_HALF : RIGHT_HALF}
                       half={halfOf} area={pageArea} zoom={pageZoom} widthOnly={widthOnly} pending={cropOn && box === undefined} onLoaded={loaded}
-                      filter={imgFilter} trimmed={cropOn ? (box?.all ?? WHOLE).l : undefined} />;
+                      filter={imgFilter} trimmed={cropOn ? (box?.all ?? WHOLE).l : undefined} translating={trPage(chapters[p.ci], p.number)} />;
                   }
                   if (wideMode === 'rotate' && idxs.length === 1 && isWide(p)) {
                     return <SlideTurned onRetry={refreshEditedPages} key={p.key} src={srcFor(i)!} alt={tr('Page {n}', { n: p.number })} width={p.width!} height={p.height!}
-                      area={pageArea} zoom={pageZoom} widthOnly={widthOnly} filter={imgFilter} />;
+                      area={pageArea} zoom={pageZoom} widthOnly={widthOnly} filter={imgFilter} translating={trPage(chapters[p.ci], p.number)} />;
                   }
                   if (cropOn || widthOnly) {
                     const w = p.width || box?.w;
                     const h = p.height || box?.h;
                     if (!(w && h)) {
+                      // The box takes the size the bare image had -- under Fit width the width, otherwise the missing
+                      // page's box above -- and the image fills it, so the translating sign covers the page.
                       return <SlidePending onRetry={refreshEditedPages} key={p.key} src={srcFor(i)!} alt={tr('Page {n}', { n: p.number })} zoom={pageZoom} onLoaded={loaded} filter={imgFilter}
-                        className={widthOnly ? `block h-auto shrink-0 ${idxs.length === 2 ? 'w-1/2' : 'w-full'}` : `max-h-full object-contain ${idxs.length === 2 ? 'max-w-[50%]' : 'max-w-full'}`} />;
+                        boxClassName={widthOnly ? `relative shrink-0 ${idxs.length === 2 ? 'w-1/2' : 'w-full'}` : `relative flex h-full items-center justify-center ${idxs.length === 2 ? 'max-w-[50%]' : 'max-w-full'}`}
+                        className={widthOnly ? 'block h-auto w-full' : 'max-h-full max-w-full object-contain'} translating={trPage(chapters[p.ci], p.number)} />;
                     }
                     let region: Region = box?.all ?? WHOLE;
                     let pending = cropOn && box === undefined;
@@ -2428,12 +2436,17 @@ function ReaderInner() {
                     // Half the slide each, less half the gap -- a joined spread has none.
                     return <SlideRegion onRetry={refreshEditedPages} key={p.key} src={srcFor(i)!} alt={tr('Page {n}', { n: p.number })} width={w} height={h}
                       region={region} area={shown.length === 2 ? { w: pageArea.w / 2 - (isJoined ? 0 : 2), h: pageArea.h } : pageArea} zoom={pageZoom} widthOnly={widthOnly}
-                      pending={pending} onLoaded={loaded} filter={imgFilter} trimmed={region.l} />;
+                      pending={pending} onLoaded={loaded} filter={imgFilter} trimmed={region.l} translating={trPage(chapters[p.ci], p.number)} />;
                   }
+                  // The translating sign needs a box round the page: the missing page's box above (never Fit width here,
+                  // which is drawn by SlideRegion or SlidePending), always mounted so the sign never remounts the image.
                   return (
-                    <ReaderImg onRetry={refreshEditedPages} key={p.key} src={srcFor(i)!} alt={tr('Page {n}', { n: p.number })}
-                      className={`max-h-full object-contain ${idxs.length === 2 ? 'max-w-[50%]' : 'max-w-full'}`}
-                      style={{ transform: pageZoom !== 1 ? `scale(${pageZoom})` : undefined }} filter={imgFilter} />
+                    <div key={p.key} className={`relative flex h-full items-center justify-center ${idxs.length === 2 ? 'max-w-[50%]' : 'max-w-full'}`}
+                      style={{ transform: pageZoom !== 1 ? `scale(${pageZoom})` : undefined }}>
+                      <ReaderImg onRetry={refreshEditedPages} src={srcFor(i)!} alt={tr('Page {n}', { n: p.number })}
+                        className="max-h-full max-w-full object-contain" filter={imgFilter} />
+                      <TranslatingOverlay show={trPage(chapters[p.ci], p.number)} />
+                    </div>
                   );
                 })}
                 </div>

@@ -49,7 +49,8 @@ test('a single-page slide is zoomed and dragged exactly as before', () => {
   // The old reach, for a page on its own: the zoom's growth of the screen.
   assert.deepEqual(panReach(2, { w: 1000, h: 800 }), { x: 500, y: 400 });
   assert.deepEqual(panReach(1, { w: 1000, h: 800 }), { x: 0, y: 0 });
-  assert.match(SLIDE, /style=\{\{ transform: pageZoom !== 1 \? `scale\(\$\{pageZoom\}\)` : undefined \}\} filter=\{imgFilter\}/,
+  // The page's box (round it for the translating sign) carries the zoom, scaling the page and the sign together.
+  assert.match(SLIDE, /style=\{\{ transform: pageZoom !== 1 \? `scale\(\$\{pageZoom\}\)` : undefined \}\}>\s*<ReaderImg [^>]*filter=\{imgFilter\} \/>\s*<TranslatingOverlay /,
     'a plain page is no longer scaled by its zoom');
 });
 

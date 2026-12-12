@@ -176,5 +176,6 @@ test('a region is drawn left to right whatever the direction around it, and a tu
   assert.match(src, /<div data-wide="split" dir="ltr"/, 'the column\'s split halves take the interface\'s direction');
   assert.match(src, /<div dir="ltr" className="relative h-full w-full overflow-hidden">\s*<ReaderImg[^>]*style=\{cropStyle\(\{ l: crop\.l, t: 0, r: crop\.r, b: 0 \}\)\.img\}/, 'the column\'s trimmed row takes the interface\'s direction');
   assert.doesNotMatch(src, /data-rotated className="absolute|data-wide="rotate" className="absolute/, 'a turned page is centred with auto margins again');
-  assert.match(src, /<div data-rotated className="shrink-0"/);
+  // `relative` holds the translating sign over the turned page; it is never `absolute`.
+  assert.match(src, /<div data-rotated className="relative shrink-0"/);
 });
