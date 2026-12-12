@@ -2073,7 +2073,7 @@ function ReaderInner() {
   const trSent = useRef<Record<string, number>>({});
   const sendAsk = (id: string, from: number) => {
     const ask = (trChain.current[id] ?? Promise.resolve()).catch(() => {}).then(() =>
-      api<TranslateStatus>(`/api/books/${encodeURIComponent(id)}/translations`, { method: 'POST', json: { lang: trLang, from } }));
+      api<TranslateStatus>(`/api/books/${encodeURIComponent(id)}/translations`, { method: 'POST', json: { lang: trLang, from }, signal: AbortSignal.timeout(20_000) }));
     trChain.current[id] = ask;
     return ask;
   };

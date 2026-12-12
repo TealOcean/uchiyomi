@@ -173,7 +173,7 @@ test('going back before the page a chapter was asked from asks again from there,
   const page = read('app/reader/page.tsx');
   // Review (2026-12-11): the server keeps only a chapter's latest ask, so back at 17 then forward to 20 sent 17 then 20,
   // and 17-19 were dropped again. Asks go out one at a time in the order made, and only ever lower than the lowest sent.
-  assert.match(page, /const ask = \(trChain\.current\[id\] \?\? Promise\.resolve\(\)\)\.catch\(\(\) => \{\}\)\.then\(\(\) =>\s*api<TranslateStatus>\(`\/api\/books\/\$\{encodeURIComponent\(id\)\}\/translations`, \{ method: 'POST', json: \{ lang: trLang, from \} \}\)\);\s*trChain\.current\[id\] = ask;/);
+  assert.match(page, /const ask = \(trChain\.current\[id\] \?\? Promise\.resolve\(\)\)\.catch\(\(\) => \{\}\)\.then\(\(\) =>\s*api<TranslateStatus>\(`\/api\/books\/\$\{encodeURIComponent\(id\)\}\/translations`, \{ method: 'POST', json: \{ lang: trLang, from \}, signal: AbortSignal\.timeout\(20_000\) \}\)\);\s*trChain\.current\[id\] = ask;/);
   assert.match(page, /trFrom\.current\[id\] = from;\s*trSent\.current\[id\] = from;/);
   assert.match(page, /sendAsk\(id, from\)\n/);
   // No other path posts a translation ask.
