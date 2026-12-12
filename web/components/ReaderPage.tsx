@@ -162,8 +162,9 @@ export const ReaderPageRow = memo(function ReaderPageRow({
         ) : (
           <div className="flex h-full w-full items-center justify-center text-xs text-ink-600">{item.number}</div>
         )}
-        {/* Over the row's box, which is the page as drawn: whole, split, turned or cropped. */}
-        <TranslatingOverlay show={!!translating} />
+        {/* Over the row's box, which is the page as drawn: whole, split, turned or cropped. Only while the row draws the
+            page's image: never over a row outside the render window, a repeated-page strip or a missing page. */}
+        <TranslatingOverlay show={!!translating && !!src && !collapsed && !item.missing} />
         {/* Opened by hand, so it can be closed by hand -- otherwise expanding one to check it is a
             one-way door for the rest of the session. */}
         {recollapsible && (
@@ -226,10 +227,10 @@ export function SlideRegion({ src, alt, width, height, region, area, zoom, width
  * A page of the paged track whose size is not known yet, while Crop page borders is on: drawn as it always was, hidden
  * until its margins are measured (or 300 ms after it loaded, as SlideRegion), so it is not seen whole and then cropped.
  */
-export function SlidePending({ src, alt, boxClassName, boxStyle, className, zoom, filter, translating, onLoaded, onRetry }: {
+export function SlidePending({ src, alt, boxClassName, className, zoom, filter, translating, onLoaded, onRetry }: {
   src: string; alt: string;
   /** The page's box, `relative`, sized as the bare image was; `className` is then the image's inside it. */
-  boxClassName: string; boxStyle?: React.CSSProperties; className: string;
+  boxClassName: string; className: string;
   zoom: number; filter?: string;
   /** The page waits for its translation: the sign over the page's box. */
   translating?: boolean;
@@ -237,7 +238,7 @@ export function SlidePending({ src, alt, boxClassName, boxStyle, className, zoom
 }) {
   const late = useLate(src, true);
   return (
-    <div className={boxClassName} style={{ ...boxStyle, transform: zoom !== 1 ? `scale(${zoom})` : undefined, opacity: late.on ? undefined : 0 }}>
+    <div className={boxClassName} style={{ transform: zoom !== 1 ? `scale(${zoom})` : undefined, opacity: late.on ? undefined : 0 }}>
       <ReaderImg onRetry={onRetry} src={src} alt={alt} className={className} filter={filter} onLoaded={late.wrap(onLoaded)} />
       <TranslatingOverlay show={!!translating} />
     </div>
@@ -330,7 +331,7 @@ export function SlideTurnedPair({ pages, area, zoom, widthOnly, filter, translat
   if (widthOnly) return (
     <div dir="ltr" className="flex shrink-0 items-center justify-center" style={{ width: fit.width, height: fit.height }}>
       <div data-rotated data-joined-turned dir="ltr" className="relative flex shrink-0" style={{ width: fit.height, height: fit.width, transform: 'rotate(90deg)' }}>
-        {pages.map((p, k) => <ReaderImg onRetry={onRetry} key={p.src} src={p.src} alt={p.alt} className="block h-full max-w-none" filter={filter}
+        {pages.map((p, k) => <ReaderImg onRetry={onRetry} key={k} src={p.src} alt={p.alt} className="block h-full max-w-none" filter={filter}
           style={{ width: `${(widths[k] / w) * 100}%` }} />)}
         <TranslatingOverlay show={!!translating} />
       </div>
@@ -340,7 +341,7 @@ export function SlideTurnedPair({ pages, area, zoom, widthOnly, filter, translat
     <div data-rotated data-joined-turned dir="ltr" className="relative flex shrink-0"
       style={{ width: fit.height, height: fit.width, transform: `rotate(90deg)${zoom !== 1 ? ` scale(${zoom})` : ''}` }}>
       {pages.map((p, k) => (
-        <ReaderImg onRetry={onRetry} key={p.src} src={p.src} alt={p.alt} className="block h-full max-w-none" filter={filter}
+        <ReaderImg onRetry={onRetry} key={k} src={p.src} alt={p.alt} className="block h-full max-w-none" filter={filter}
           style={{ width: `${(widths[k] / w) * 100}%` }} />
       ))}
       <TranslatingOverlay show={!!translating} />
@@ -376,7 +377,8 @@ export function ReaderImg({ src, alt, className, style, filter, onLoaded, onRetr
     const next = new Image();
     next.src = src;
     next.decode().then(() => { if (live) { setHeld(src); setSwapped(true); } }, () => { if (live) setHeld(src); /* fall through: the <img> loads the translated address and the usual retry applies */ });
-    return () => { live = false; };
+    // A preload overtaken by another address (or the page going away) stops downloading; a finished one is left alone.
+    return () => { live = false; if (!next.complete) next.src = ''; };
   }, [src, held]);
   const [retrying, setRetrying] = useState(false);
   const again = async () => {
@@ -403,8 +405,10 @@ export function ReaderImg({ src, alt, className, style, filter, onLoaded, onRetr
       </div>
     );
   }
+  // `data-tl-wait`: the original is still held for a translated page that is loading, so the sign over it stays
+  // (components/TranslatingOverlay.tsx).
   // eslint-disable-next-line @next/next/no-img-element
-  return <img ref={ref} src={shown} alt={alt} className={swapped ? `${className ?? ''} tl-swap` : className} style={filter ? { ...style, filter } : style} decoding="async" onError={onError}
+  return <img ref={ref} src={shown} data-tl-wait={waiting ? '' : undefined} alt={alt} className={swapped ? `${className ?? ''} tl-swap` : className} style={filter ? { ...style, filter } : style} decoding="async" onError={onError}
     onLoad={onLoaded ? (e) => onLoaded(e.currentTarget) : undefined} />;
 }
 

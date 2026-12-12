@@ -41,10 +41,12 @@ export function translating(s: TranslateStatus | undefined, total: number): { do
 /**
  * Whether a page shows the "translating" sign over its original (translating-page animation, 2026-12-11): the reader
  * has the setting on, the server offers translations and has not stopped, it still has pages of the chapter to do, and
- * this page is neither translated nor failed.
+ * this page is neither translated nor failed. `from` is the page the chapter was asked from (the server queues only `from`
+ * to the end), so a page before it gets no sign; left out, every page counts.
  */
-export function pageTranslating(s: TranslateStatus | undefined, page: number, on: boolean): boolean {
+export function pageTranslating(s: TranslateStatus | undefined, page: number, on: boolean, from?: number): boolean {
   if (!on || !s?.available || s.problem !== null || s.pending <= 0) return false;
+  if (from !== undefined && page < from) return false;
   return !s.pages[page] && !s.failed.includes(page);
 }
 

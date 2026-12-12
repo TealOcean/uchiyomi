@@ -109,7 +109,7 @@ test('a page shows the translating sign only while its translation is still comi
 
 test('every page the reader draws can carry the translating sign, and a downloaded chapter never does', () => {
   const page = read('app/reader/page.tsx');
-  assert.match(page, /pageTranslating\(trStatus\[[^\]]+\], [^,]+, trOn && !\w+\.offline\)/);
+  assert.match(page, /pageTranslating\(trStatus\[[^\]]+\], [^,]+, trOn && !\w+\.offline[,)]/);
   const row = read('components/ReaderPage.tsx');
   for (const name of ['ReaderPageRow', 'SlideRegion', 'SlidePending', 'SlideTurned', 'SlideTurnedPair']) {
     const body = row.slice(row.indexOf(`function ${name}`));
@@ -144,4 +144,19 @@ test('only the swap to a translated page waits for the new image; any other chan
   // A translated image that fails to preload falls through to the new address, so the <img> loads it itself and the
   // usual retry applies; the original is not kept for good.
   assert.match(body, /\}\s*\},\s*\(\) => \{\s*if \(live\) setHeld\(src\)/);
+});
+
+test('I3: a page before the one the chapter was asked from shows no sign, since the server never queued it', () => {
+  const waiting = st({ pages: { 5: 'a' }, pending: 4 });
+  assert.equal(pageTranslating(waiting, 3, true, 4), false, 'below from: not queued');
+  assert.equal(pageTranslating(waiting, 4, true, 4), true, 'from itself');
+  assert.equal(pageTranslating(waiting, 6, true, 4), true, 'after from');
+  assert.equal(pageTranslating(waiting, 5, true, 4), false, 'after from, done');
+  assert.equal(pageTranslating(waiting, 1, true), true, 'from unknown: as before');
+  const page = read('app/reader/page.tsx');
+  // Remembered per chapter where the ask goes out, forgotten where trAsked is, and handed to pageTranslating.
+  assert.match(page, /const trFrom = useRef<Record<string, number>>\(\{\}\);/);
+  assert.match(page, /trAsked\.current\.add\(id\);\s*trFrom\.current\[id\] = from;/);
+  assert.match(page, /delete trFrom\.current\[id\];\s*trAsked\.current\.delete\(id\);/);
+  assert.match(page, /pageTranslating\(trStatus\[ch\.id\], n, trOn && !ch\.offline, trFrom\.current\[ch\.id\]\)/);
 });

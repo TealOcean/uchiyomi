@@ -242,8 +242,10 @@ function ReaderInner() {
   const trOn = translate && !!trOffer?.available;
   const trLang = activeLocale();
   const [trStatus, setTrStatus] = useState<Record<string, TranslateStatus>>({});
+  // The page each chapter was asked from (askTranslation): the server queues only that page to the end, so the pages before it get no sign.
+  const trFrom = useRef<Record<string, number>>({});
   /** Whether a page shows the translating sign: never on a downloaded chapter, which is drawn from this device's copy. */
-  const trPage = (ch: Chapter | undefined, n: number) => !!ch && pageTranslating(trStatus[ch.id], n, trOn && !ch.offline);
+  const trPage = (ch: Chapter | undefined, n: number) => !!ch && pageTranslating(trStatus[ch.id], n, trOn && !ch.offline, trFrom.current[ch.id]);
   /**
    * One page of the pair on screen brought into frame (#232 by a tap, #261 by the `focus` key): the slide then shows that
    * page alone. Only ever a view of a slide that holds two pages, so nothing that counts pages -- progress, the counter,
@@ -2068,6 +2070,7 @@ function ReaderInner() {
   const askTranslation = (id: string, from: number) => {
     if (trAsked.current.has(id)) return;
     trAsked.current.add(id);
+    trFrom.current[id] = from;
     const gen = trGen.current[id];
     api<TranslateStatus>(`/api/books/${encodeURIComponent(id)}/translations`, { method: 'POST', json: { lang: trLang, from } })
       .then((st) => { if (trGen.current[id] === gen) setTrStatus((cur) => ({ ...cur, [id]: st })); })
@@ -2109,6 +2112,7 @@ function ReaderInner() {
       .then((cleared) => {
         if (cleared === null) return;
         trGen.current[id] = (trGen.current[id] ?? 0) + 1;
+        delete trFrom.current[id];
         trAsked.current.delete(id);
         setTrStatus((cur) => { const next = { ...cur }; delete next[id]; return next; });
         if (trOn) askTranslation(id, Math.max(1, pageInChapter));
