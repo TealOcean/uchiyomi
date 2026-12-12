@@ -24,6 +24,13 @@ export function translatedSrc(src: string, lang: string, stamp: string | undefin
   return `${src}${src.includes('?') ? '&' : '?'}tl=${encodeURIComponent(lang)}&tv=${encodeURIComponent(stamp)}`;
 }
 
+/** Whether `next` is `prev` with a translation's `tl` and `tv` added and nothing else changed: the one change of
+ *  address the reader waits on (the new image loads first). Any other change, such as another page or fit width, is false. */
+export function isTranslationSwap(prev: string, next: string): boolean {
+  const sep = prev.includes('?') ? '&' : '?';
+  return next.startsWith(`${prev}${sep}tl=`) && /^tl=[^&]+&tv=[^&]+$/.test(next.slice(prev.length + 1));
+}
+
 /** How many of a chapter's pages are translated, while the server is still at it; null once it has finished or stopped. */
 export function translating(s: TranslateStatus | undefined, total: number): { done: number; total: number } | null {
   if (!s?.available || s.pending <= 0 || total <= 0) return null;

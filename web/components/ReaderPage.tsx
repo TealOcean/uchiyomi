@@ -7,6 +7,7 @@ import { LEFT_HALF, RIGHT_HALF, contentBox, cropStyle, fitBox, type Region } fro
 import type { Half, WidePages } from '@/lib/readerSpread';
 import { retryReaderImage, type ReaderImageRetry } from '@/lib/readerImageRetry';
 import { ChapterSeam } from '@/components/ChapterTalk';
+import { isTranslationSwap } from '@/lib/readerTranslate';
 import { TranslatingOverlay } from '@/components/TranslatingOverlay';
 
 /**
@@ -362,12 +363,26 @@ export function ReaderImg({ src, alt, className, style, filter, onLoaded, onRetr
   onLoaded?: (img: HTMLImageElement) => void;
   onRetry?: ReaderImageRetry;
 }) {
-  const { src: shown, failed, onError, retry } = useImgRetry(src);
+  // The address on the <img>. The swap to a translated page keeps the old one until the new image has loaded and
+  // decoded, then fades it in; if it fails the original stays. Every other change of address is at once.
+  const [held, setHeld] = useState(src);
+  const [swapped, setSwapped] = useState(false);
+  const waiting = src !== held && isTranslationSwap(held, src);
+  const { src: shown, failed, onError, retry } = useImgRetry(waiting ? held : src);
+  useEffect(() => {
+    if (src === held) return;
+    if (!isTranslationSwap(held, src)) { setHeld(src); setSwapped(false); return; }
+    let live = true;
+    const next = new Image();
+    next.src = src;
+    next.decode().then(() => { if (live) { setHeld(src); setSwapped(true); } }, () => { /* keep the original */ });
+    return () => { live = false; };
+  }, [src, held]);
   const [retrying, setRetrying] = useState(false);
   const again = async () => {
     if (retrying) return;
     setRetrying(true);
-    try { await retryReaderImage(src, onRetry, retry); }
+    try { await retryReaderImage(waiting ? held : src, onRetry, retry); }
     finally { setRetrying(false); }
   };
   const ref = useRef<HTMLImageElement>(null);
@@ -389,7 +404,7 @@ export function ReaderImg({ src, alt, className, style, filter, onLoaded, onRetr
     );
   }
   // eslint-disable-next-line @next/next/no-img-element
-  return <img ref={ref} src={shown} alt={alt} className={className} style={filter ? { ...style, filter } : style} decoding="async" onError={onError}
+  return <img ref={ref} src={shown} alt={alt} className={swapped ? `${className ?? ''} tl-swap` : className} style={filter ? { ...style, filter } : style} decoding="async" onError={onError}
     onLoad={onLoaded ? (e) => onLoaded(e.currentTarget) : undefined} />;
 }
 

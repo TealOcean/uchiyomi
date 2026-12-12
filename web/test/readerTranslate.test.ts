@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { canClearTranslations, clearChapterTranslations, pageTranslating, translatedSrc, translating, type TranslateStatus } from '../lib/readerTranslate';
+import { canClearTranslations, clearChapterTranslations, isTranslationSwap, pageTranslating, translatedSrc, translating, type TranslateStatus } from '../lib/readerTranslate';
 
 const read = (p: string) => readFileSync(join(__dirname, '..', p), 'utf8');
 const st = (o: Partial<TranslateStatus> = {}): TranslateStatus => ({ available: true, problem: null, pages: {}, failed: [], pending: 0, ...o });
@@ -131,4 +131,16 @@ test('the translating sign on an ordinary paged page covers the drawn image, not
   assert.match(page, new RegExp(String.raw`<div key=\{p\.key\} className="relative"\s+style=\{\{ transform: pageZoom !== 1 \? \`scale\(\$\{pageZoom\}\)\` : undefined \}\}>\s*<ReaderImg [^>]*` + img.source + String.raw`[^>]*\/>\s*<TranslatingOverlay `));
   // A page still waiting for its margins: the same box and image outside Fit width.
   assert.match(page, /boxClassName=\{widthOnly \? `relative shrink-0 \$\{idxs\.length === 2 \? 'w-1\/2' : 'w-full'\}` : 'relative'\}\s*className=\{widthOnly \? 'block h-auto w-full' : `block max-h-\[100cqh\] object-contain \$\{idxs\.length === 2 \? 'max-w-\[50cqw\]' : 'max-w-\[100cqw\]'\}`\}/);
+});
+
+test('only the swap to a translated page waits for the new image; any other change of address is at once', () => {
+  assert.equal(isTranslationSwap('/img/books/b_1/page/3', '/img/books/b_1/page/3?tl=en&tv=17'), true);
+  assert.equal(isTranslationSwap('/img/books/b_1/page/3?fit=1080', '/img/books/b_1/page/3?fit=1080&tl=en&tv=17'), true);
+  assert.equal(isTranslationSwap('/img/books/b_1/page/3?fit=1080', '/img/books/b_1/page/3?fit=1440'), false, 'fit width');
+  assert.equal(isTranslationSwap('/img/books/b_1/page/3', '/img/books/b_1/page/4?tl=en&tv=17'), false, 'another page');
+  const img = read('components/ReaderPage.tsx');
+  const body = img.slice(img.indexOf('export function ReaderImg'));
+  assert.match(body, /isTranslationSwap\(/);
+  // A translated image that fails to load keeps the original on screen.
+  assert.match(body, /onerror|onError/);
 });

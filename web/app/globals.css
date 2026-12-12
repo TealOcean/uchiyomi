@@ -413,6 +413,12 @@ html.lenis-scrolling .fx-grain { display: none; }
   35% { transform: translate(9px, 1px) rotate(5deg); }
   70%, 100% { transform: translate(25px, 0) rotate(-4deg); }
 }
+/* The translated page arriving over the original it replaces. Opacity only. */
+@keyframes tl-swap {
+  from { opacity: 0.4; }
+  to { opacity: 1; }
+}
+.tl-swap { animation: tl-swap 0.4s ease-out; }
 .tl-sweep { animation: tl-sweep 3.2s linear infinite; }
 .tl-ink { animation: tl-ink 2.6s ease-in-out infinite; }
 .tl-pen { animation: tl-pen 2.6s ease-in-out infinite; transform-box: fill-box; }
@@ -421,6 +427,7 @@ html.lenis-scrolling .fx-grain { display: none; }
 @media screen and (prefers-reduced-motion: reduce) {
   .tl-sweep { display: none; }
   .tl-pen, .tl-ink { animation: none; }
+  .tl-swap { animation: none; }
 }
 
 /* ⚠️ Prefixed FIRST, in both. Written the other way round (as they were until v0.43.0), Tailwind's minifier
