@@ -50,6 +50,15 @@ export function pageTranslating(s: TranslateStatus | undefined, page: number, on
   return !s.pages[page] && !s.failed.includes(page);
 }
 
+/**
+ * The page to ask a chapter again from when the reader goes back before the page it was asked from (2026-12-12): the
+ * server queues only `from` to the end, so without a new ask those earlier pages are never translated. Null when no ask
+ * is needed: not asked yet (the first ask covers the page), or the page is already queued.
+ */
+export function askBackFrom(from: number | undefined, page: number): number | null {
+  return from !== undefined && page >= 1 && page < from ? page : null;
+}
+
 /** The reader's "Clear translations" (2026-12-09): admins only, online, with a chapter open. */
 export function canClearTranslations(role: string | undefined, online: boolean, chapterId: string | undefined): boolean {
   return role === 'admin' && online && !!chapterId;
