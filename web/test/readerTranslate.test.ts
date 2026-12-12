@@ -185,3 +185,22 @@ test('going back before the page a chapter was asked from asks again from there,
   assert.match(body, /\.catch\(\(\) => \{ if \(trSent\.current\[id\] === back\) trSent\.current\[id\] = trFrom\.current\[id\]; \}\);\s*\}, 600\);\s*return \(\) => clearTimeout\(t\);/);
   assert.match(page, /\}, \[trOn, activeChapter\?\.id, pageInChapter, trLang\]\);/);
 });
+
+test('refreshing edited pages forgets what was asked, so the chapter on screen is asked again', () => {
+  // Review (2026-12-11): the refresh dropped every status but kept trAsked, so askTranslation returned early, no status
+  // came back, nothing polled, and the chapter's translation stopped showing until it was reopened.
+  const page = read('app/reader/page.tsx');
+  const refresh = page.slice(page.indexOf('const refreshEditedPages = useCallback('), page.indexOf('useLayoutEffect(() => {\n    const anchor = cleanupAnchor.current;'));
+  assert.match(refresh, /forgetAsks\(\);/);
+  assert.doesNotMatch(refresh, /setTrStatus\(\{\}\)/);
+  // Every chapter asked is forgotten: answers already on their way are dropped, and the ask effect runs again.
+  const forget = page.slice(page.indexOf('const forgetAsks = useCallback('));
+  assert.match(forget, /^const forgetAsks = useCallback\(\(\) => \{\s*for \(const id of new Set\(\[\.\.\.trAsked\.current, \.\.\.Object\.keys\(trSent\.current\)\]\)\) trGen\.current\[id\] = \(trGen\.current\[id\] \?\? 0\) \+ 1;\s*trAsked\.current\.clear\(\);\s*trFrom\.current = \{\};\s*trSent\.current = \{\};\s*setTrStatus\(\{\}\);\s*\}, \[\]\);/);
+  // Review (2026-12-11): asked again only once the reader is back on its page. The refresh renders the new page list with
+  // the old index first, so an ask from that render could start from the wrong page, or the wrong chapter.
+  assert.match(page, /cleanupAnchor\.current = null;\s*jumpTo\(startIndex\(flat, ci, anchor\.page\)\);\s*setTrEpoch\(\(e\) => e \+ 1\);/);
+  assert.match(refresh, /cleanupAnchor\.current = anchor;\s*forgetAsks\(\);\s*if \(!anchor\) setTrEpoch\(\(e\) => e \+ 1\);/);
+  // An ask that fails after a forget or a clear no longer forgets the newer ask made since.
+  assert.match(page, /\.catch\(\(\) => \{ if \(trGen\.current\[id\] === gen\) trAsked\.current\.delete\(id\); \}\);/);
+  assert.match(page, /askTranslation\(activeChapter\.id, Math\.max\(1, pageInChapter\)\);\s*\/\/ eslint-disable-next-line react-hooks\/exhaustive-deps\s*\}, \[trOn, activeChapter\?\.id, trEpoch\]\);/);
+});

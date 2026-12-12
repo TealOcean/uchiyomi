@@ -244,6 +244,21 @@ function ReaderInner() {
   const [trStatus, setTrStatus] = useState<Record<string, TranslateStatus>>({});
   // The page each chapter was asked from (askTranslation): the server queues only that page to the end, so the pages before it get no sign.
   const trFrom = useRef<Record<string, number>>({});
+  const trAsked = useRef<Set<string>>(new Set());
+  // Bumped by a clear: a status answer whose request went out before it is dropped, not merged back.
+  const trGen = useRef<Record<string, number>>({});
+  const trSent = useRef<Record<string, number>>({});
+  // Forgets every chapter asked (2026-12-11), for a refresh of edited pages, whose numbering may have changed: answers
+  // already on their way are dropped. The epoch (bumped once the reader is back on its page) makes the chapter on screen
+  // ask again from there.
+  const [trEpoch, setTrEpoch] = useState(0);
+  const forgetAsks = useCallback(() => {
+    for (const id of new Set([...trAsked.current, ...Object.keys(trSent.current)])) trGen.current[id] = (trGen.current[id] ?? 0) + 1;
+    trAsked.current.clear();
+    trFrom.current = {};
+    trSent.current = {};
+    setTrStatus({});
+  }, []);
   /** Whether a page shows the translating sign: never on a downloaded chapter, which is drawn from this device's copy. */
   const trPage = (ch: Chapter | undefined, n: number) => !!ch && pageTranslating(trStatus[ch.id], n, trOn && !ch.offline, trFrom.current[ch.id]);
   /**
@@ -1465,7 +1480,8 @@ function ReaderInner() {
     const byId = new Map(lists.map((r) => [r.id, r.list]));
     prefetched.current.clear();
     cleanupAnchor.current = anchor;
-    setTrStatus({});
+    forgetAsks();
+    if (!anchor) setTrEpoch((e) => e + 1);
     setChapters((prev) => prev.map((c) => byId.has(c.id) ? { ...c, ...byId.get(c.id)! } : c));
   }, []);
   useLayoutEffect(() => {
@@ -1475,6 +1491,7 @@ function ReaderInner() {
     if (ci < 0) return;
     cleanupAnchor.current = null;
     jumpTo(startIndex(flat, ci, anchor.page));
+    setTrEpoch((e) => e + 1);
   }, [chapters, flat, jumpTo]);
 
   /**
@@ -2064,13 +2081,10 @@ function ReaderInner() {
   // The chapter being read is asked for from the page it is on, and the next one once it is done: the server does one
   // page at a time, the latest ask first. While it still has pages of a chapter to do, the reader asks again every 5 s
   // (only while the tab is in view) for the pages done since, and a done page's address changes to the translated one.
-  const trAsked = useRef<Set<string>>(new Set());
-  // Bumped by a clear: a status answer whose request went out before it is dropped, not merged back.
-  const trGen = useRef<Record<string, number>>({});
   // The server keeps only the latest ask of a chapter, so a chapter's asks go out one at a time, in the order made
-  // (each waits for the one before it to settle), and the lowest page sent so far is kept: a later ask is only ever lower.
+  // (each waits for the one before it to settle), and the lowest page sent so far is kept (trSent): a later ask is only
+  // ever lower.
   const trChain = useRef<Record<string, Promise<unknown>>>({});
-  const trSent = useRef<Record<string, number>>({});
   const sendAsk = (id: string, from: number) => {
     const ask = (trChain.current[id] ?? Promise.resolve()).catch(() => {}).then(() =>
       api<TranslateStatus>(`/api/books/${encodeURIComponent(id)}/translations`, { method: 'POST', json: { lang: trLang, from }, signal: AbortSignal.timeout(20_000) }));
@@ -2085,13 +2099,13 @@ function ReaderInner() {
     const gen = trGen.current[id];
     sendAsk(id, from)
       .then((st) => { if (trGen.current[id] === gen) setTrStatus((cur) => ({ ...cur, [id]: st })); })
-      .catch(() => { trAsked.current.delete(id); });
+      .catch(() => { if (trGen.current[id] === gen) trAsked.current.delete(id); });
   };
   useEffect(() => {
     if (!trOn || !activeChapter || activeChapter.offline) return;
     askTranslation(activeChapter.id, Math.max(1, pageInChapter));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trOn, activeChapter?.id]);
+  }, [trOn, activeChapter?.id, trEpoch]);
   // Back before the lowest page the chapter was asked from (2026-12-11): ask again from here once the page settles, so a
   // quick scrub back sends one request. The server keeps the pages already done and puts the rest from here on first.
   useEffect(() => {
