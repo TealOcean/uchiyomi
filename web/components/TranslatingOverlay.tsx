@@ -24,7 +24,6 @@ export function TranslatingOverlay({ show }: { show: boolean }) {
           height: '40%',
           background:
             'linear-gradient(to bottom, transparent, rgb(var(--accent) / 0.22) 80%, rgb(var(--accent) / 0.9) 98%, transparent)',
-          animation: 'tl-sweep 3.2s linear infinite',
         }}
       />
       <div
@@ -58,9 +57,8 @@ export function TranslatingOverlay({ show }: { show: boolean }) {
             strokeWidth={2}
             strokeLinecap="round"
             strokeDasharray={60}
-            style={{ animation: 'tl-ink 2.6s ease-in-out infinite' }}
           />
-          <g className="tl-pen" style={{ animation: 'tl-pen 2.6s ease-in-out infinite', transformBox: 'fill-box' }}>
+          <g className="tl-pen">
             <path d="M2 14 L4 9 L12 1 L15 4 L7 12 Z" fill="#fff" fillOpacity={0.92} transform="scale(0.9)" />
           </g>
         </svg>

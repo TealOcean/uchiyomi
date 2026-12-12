@@ -16,4 +16,10 @@ test('the translating overlay never takes taps, speaks its label and follows the
   assert.match(css, /rgb\(var\(--accent\)/);
   // Reduced motion: no sweep, no moving pen.
   assert.match(css, /prefers-reduced-motion: reduce\)[^}]*\.tl-sweep[^}]*display: none/s);
+  // Inline animation would beat the reduced-motion rule, so the classes carry every animation.
+  assert.doesNotMatch(c, /animation\s*:|animation[A-Z]/);
+  assert.match(css, /\.tl-sweep\s*\{[^}]*animation: tl-sweep/);
+  assert.match(css, /\.tl-pen\s*\{[^}]*animation: tl-pen/);
+  assert.match(css, /\.tl-ink\s*\{[^}]*animation: tl-ink/);
+  assert.match(css, /prefers-reduced-motion: reduce\)[^}]*\.tl-pen, \.tl-ink \{ animation: none/s);
 });
