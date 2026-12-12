@@ -249,15 +249,15 @@ function ReaderInner() {
   const trGen = useRef<Record<string, number>>({});
   const trSent = useRef<Record<string, number>>({});
   // Forgets every chapter asked (2026-12-11), for a refresh of edited pages, whose numbering may have changed: answers
-  // already on their way are dropped, and the epoch makes the chapter on screen ask again from the page it is on.
+  // already on their way are dropped. The epoch (bumped once the reader is back on its page) makes the chapter on screen
+  // ask again from there.
   const [trEpoch, setTrEpoch] = useState(0);
   const forgetAsks = useCallback(() => {
-    for (const id of trAsked.current) trGen.current[id] = (trGen.current[id] ?? 0) + 1;
+    for (const id of new Set([...trAsked.current, ...Object.keys(trSent.current)])) trGen.current[id] = (trGen.current[id] ?? 0) + 1;
     trAsked.current.clear();
     trFrom.current = {};
     trSent.current = {};
     setTrStatus({});
-    setTrEpoch((e) => e + 1);
   }, []);
   /** Whether a page shows the translating sign: never on a downloaded chapter, which is drawn from this device's copy. */
   const trPage = (ch: Chapter | undefined, n: number) => !!ch && pageTranslating(trStatus[ch.id], n, trOn && !ch.offline, trFrom.current[ch.id]);
@@ -1481,6 +1481,7 @@ function ReaderInner() {
     prefetched.current.clear();
     cleanupAnchor.current = anchor;
     forgetAsks();
+    if (!anchor) setTrEpoch((e) => e + 1);
     setChapters((prev) => prev.map((c) => byId.has(c.id) ? { ...c, ...byId.get(c.id)! } : c));
   }, []);
   useLayoutEffect(() => {
@@ -1490,6 +1491,7 @@ function ReaderInner() {
     if (ci < 0) return;
     cleanupAnchor.current = null;
     jumpTo(startIndex(flat, ci, anchor.page));
+    setTrEpoch((e) => e + 1);
   }, [chapters, flat, jumpTo]);
 
   /**
@@ -2097,7 +2099,7 @@ function ReaderInner() {
     const gen = trGen.current[id];
     sendAsk(id, from)
       .then((st) => { if (trGen.current[id] === gen) setTrStatus((cur) => ({ ...cur, [id]: st })); })
-      .catch(() => { trAsked.current.delete(id); });
+      .catch(() => { if (trGen.current[id] === gen) trAsked.current.delete(id); });
   };
   useEffect(() => {
     if (!trOn || !activeChapter || activeChapter.offline) return;
