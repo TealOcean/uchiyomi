@@ -31,6 +31,16 @@ export function translating(s: TranslateStatus | undefined, total: number): { do
   return done >= total ? null : { done, total };
 }
 
+/**
+ * Whether a page shows the "translating" sign over its original (translating-page animation, 2026-12-11): the reader
+ * has the setting on, the server offers translations and has not stopped, it still has pages of the chapter to do, and
+ * this page is neither translated nor failed.
+ */
+export function pageTranslating(s: TranslateStatus | undefined, page: number, on: boolean): boolean {
+  if (!on || !s?.available || s.problem !== null || s.pending <= 0) return false;
+  return !s.pages[page] && !s.failed.includes(page);
+}
+
 /** The reader's "Clear translations" (2026-12-09): admins only, online, with a chapter open. */
 export function canClearTranslations(role: string | undefined, online: boolean, chapterId: string | undefined): boolean {
   return role === 'admin' && online && !!chapterId;

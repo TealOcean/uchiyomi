@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { canClearTranslations, clearChapterTranslations, translatedSrc, translating, type TranslateStatus } from '../lib/readerTranslate';
+import { canClearTranslations, clearChapterTranslations, pageTranslating, translatedSrc, translating, type TranslateStatus } from '../lib/readerTranslate';
 
 const read = (p: string) => readFileSync(join(__dirname, '..', p), 'utf8');
 const st = (o: Partial<TranslateStatus> = {}): TranslateStatus => ({ available: true, problem: null, pages: {}, failed: [], pending: 0, ...o });
@@ -93,4 +93,16 @@ test('a status answer sent before a clear never puts the cleared stamps back', (
   // Every status answer is kept only if no clear happened since its request went out.
   assert.equal((page.match(/const gen = trGen\.current\[id\];/g) ?? []).length, 2);
   assert.equal((page.match(/if \(trGen\.current\[id\] === gen\) setTrStatus\(\(cur\) => \(\{ \.\.\.cur, \[id\]: st \}\)\);/g) ?? []).length, 2);
+});
+
+test('a page shows the translating sign only while its translation is still coming', () => {
+  const waiting = st({ pages: { 1: 'a' }, failed: [3], pending: 2 });
+  assert.equal(pageTranslating(waiting, 2, true), true, 'not done, chapter still queued');
+  assert.equal(pageTranslating(waiting, 1, true), false, 'already translated');
+  assert.equal(pageTranslating(waiting, 3, true), false, 'failed');
+  assert.equal(pageTranslating(waiting, 2, false), false, 'translated pages off');
+  assert.equal(pageTranslating(st({ pending: 2, problem: 'not enough memory' }), 2, true), false, 'the server stopped');
+  assert.equal(pageTranslating(st({ pending: 0 }), 2, true), false, 'queue empty');
+  assert.equal(pageTranslating(st({ available: false, pending: 2 }), 2, true), false, 'not offered');
+  assert.equal(pageTranslating(undefined, 2, true), false, 'not asked yet');
 });
