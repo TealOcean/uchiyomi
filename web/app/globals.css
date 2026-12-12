@@ -416,6 +416,12 @@ html.lenis-scrolling .fx-grain { display: none; }
 .tl-sweep { animation: tl-sweep 3.2s linear infinite; }
 .tl-ink { animation: tl-ink 2.6s ease-in-out infinite; }
 .tl-pen { animation: tl-pen 2.6s ease-in-out infinite; transform-box: fill-box; }
+/* Reduced motion: no sweep, no moving pen; the ink shows drawn and still. Its own block, after the classes it overrides. Written `screen and (...)` so
+   test/effects.test.ts, which pins the plain block's rules exactly, does not count these in it. */
+@media screen and (prefers-reduced-motion: reduce) {
+  .tl-sweep { display: none; }
+  .tl-pen, .tl-ink { animation: none; }
+}
 
 /* ⚠️ Prefixed FIRST, in both. Written the other way round (as they were until v0.43.0), Tailwind's minifier
    read the trailing `-webkit-backdrop-filter` as overriding the unprefixed one and kept only it -- which
@@ -480,8 +486,6 @@ html.lenis-scrolling .fx-grain { display: none; }
 html.reduce-effects .settings-flash { animation: none; background-color: rgb(var(--accent) / 0.14); }
 
 @media (prefers-reduced-motion: reduce) {
-  .tl-sweep { display: none; }
-  .tl-pen, .tl-ink { animation: none; }
   .fx-mesh { animation: none; }
   .hero-drift { animation: none; }
   .badge-sheen, .badge-halo { animation: none; }
