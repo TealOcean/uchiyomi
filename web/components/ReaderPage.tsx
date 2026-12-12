@@ -375,7 +375,7 @@ export function ReaderImg({ src, alt, className, style, filter, onLoaded, onRetr
     let live = true;
     const next = new Image();
     next.src = src;
-    next.decode().then(() => { if (live) { setHeld(src); setSwapped(true); } }, () => { /* keep the original */ });
+    next.decode().then(() => { if (live) { setHeld(src); setSwapped(true); } }, () => { if (live) setHeld(src); /* fall through: the <img> loads the translated address and the usual retry applies */ });
     return () => { live = false; };
   }, [src, held]);
   const [retrying, setRetrying] = useState(false);

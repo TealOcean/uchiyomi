@@ -141,6 +141,7 @@ test('only the swap to a translated page waits for the new image; any other chan
   const img = read('components/ReaderPage.tsx');
   const body = img.slice(img.indexOf('export function ReaderImg'));
   assert.match(body, /isTranslationSwap\(/);
-  // A translated image that fails to load keeps the original on screen.
-  assert.match(body, /onerror|onError/);
+  // A translated image that fails to preload falls through to the new address, so the <img> loads it itself and the
+  // usual retry applies; the original is not kept for good.
+  assert.match(body, /\}\s*\},\s*\(\) => \{\s*if \(live\) setHeld\(src\)/);
 });
