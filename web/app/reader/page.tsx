@@ -2067,12 +2067,23 @@ function ReaderInner() {
   const trAsked = useRef<Set<string>>(new Set());
   // Bumped by a clear: a status answer whose request went out before it is dropped, not merged back.
   const trGen = useRef<Record<string, number>>({});
+  // The server keeps only the latest ask of a chapter, so a chapter's asks go out one at a time, in the order made
+  // (each waits for the one before it to settle), and the lowest page sent so far is kept: a later ask is only ever lower.
+  const trChain = useRef<Record<string, Promise<unknown>>>({});
+  const trSent = useRef<Record<string, number>>({});
+  const sendAsk = (id: string, from: number) => {
+    const ask = (trChain.current[id] ?? Promise.resolve()).catch(() => {}).then(() =>
+      api<TranslateStatus>(`/api/books/${encodeURIComponent(id)}/translations`, { method: 'POST', json: { lang: trLang, from } }));
+    trChain.current[id] = ask;
+    return ask;
+  };
   const askTranslation = (id: string, from: number) => {
     if (trAsked.current.has(id)) return;
     trAsked.current.add(id);
     trFrom.current[id] = from;
+    trSent.current[id] = from;
     const gen = trGen.current[id];
-    api<TranslateStatus>(`/api/books/${encodeURIComponent(id)}/translations`, { method: 'POST', json: { lang: trLang, from } })
+    sendAsk(id, from)
       .then((st) => { if (trGen.current[id] === gen) setTrStatus((cur) => ({ ...cur, [id]: st })); })
       .catch(() => { trAsked.current.delete(id); });
   };
@@ -2081,22 +2092,24 @@ function ReaderInner() {
     askTranslation(activeChapter.id, Math.max(1, pageInChapter));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trOn, activeChapter?.id]);
-  // Back before the page the chapter was asked from (2026-12-12): ask again from here once the page settles, so a quick
-  // scrub back sends one request. The server keeps the pages already done and puts the rest from here on first.
+  // Back before the lowest page the chapter was asked from (2026-12-11): ask again from here once the page settles, so a
+  // quick scrub back sends one request. The server keeps the pages already done and puts the rest from here on first.
   useEffect(() => {
     if (!trOn || !activeChapter || activeChapter.offline) return;
     const id = activeChapter.id;
-    const back = askBackFrom(trFrom.current[id], pageInChapter);
-    if (back === null) return;
     const t = setTimeout(() => {
+      const back = askBackFrom(trSent.current[id], pageInChapter);
+      if (back === null) return;
+      trSent.current[id] = back;
       const gen = trGen.current[id];
-      api<TranslateStatus>(`/api/books/${encodeURIComponent(id)}/translations`, { method: 'POST', json: { lang: trLang, from: back } })
+      sendAsk(id, back)
         .then((st) => {
           if (trGen.current[id] !== gen) return;
           trFrom.current[id] = Math.min(trFrom.current[id] ?? back, back);
           setTrStatus((cur) => ({ ...cur, [id]: st }));
         })
-        .catch(() => {});
+        // Not taken: the page is not queued, so the next settle below the remembered page asks again.
+        .catch(() => { if (trSent.current[id] === back) trSent.current[id] = trFrom.current[id]; });
     }, 600);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2133,6 +2146,7 @@ function ReaderInner() {
         if (cleared === null) return;
         trGen.current[id] = (trGen.current[id] ?? 0) + 1;
         delete trFrom.current[id];
+        delete trSent.current[id];
         trAsked.current.delete(id);
         setTrStatus((cur) => { const next = { ...cur }; delete next[id]; return next; });
         if (trOn) askTranslation(id, Math.max(1, pageInChapter));

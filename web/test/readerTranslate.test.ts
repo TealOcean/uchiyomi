@@ -159,25 +159,29 @@ test('I3: a page before the one the chapter was asked from shows no sign, since 
   // Remembered per chapter where the ask goes out, forgotten where trAsked is, and handed to pageTranslating.
   assert.match(page, /const trFrom = useRef<Record<string, number>>\(\{\}\);/);
   assert.match(page, /trAsked\.current\.add\(id\);\s*trFrom\.current\[id\] = from;/);
-  assert.match(page, /delete trFrom\.current\[id\];\s*trAsked\.current\.delete\(id\);/);
+  assert.match(page, /delete trFrom\.current\[id\];\s*delete trSent\.current\[id\];\s*trAsked\.current\.delete\(id\);/);
   assert.match(page, /pageTranslating\(trStatus\[ch\.id\], n, trOn && !ch\.offline, trFrom\.current\[ch\.id\]\)/);
 });
 
 test('going back before the page a chapter was asked from asks again from there, so those pages are translated too', () => {
-  // Owner, 2026-12-12: opened at page 25, went back to 17, which got no sign; the server had never queued it.
+  // Owner, 2026-12-11: opened at page 25, went back to 17, which got no sign; the server had never queued it.
   assert.equal(askBackFrom(25, 17), 17, 'before from: ask from here');
   assert.equal(askBackFrom(25, 25), null, 'at from: already queued');
   assert.equal(askBackFrom(25, 93), null, 'after from: already queued');
   assert.equal(askBackFrom(undefined, 17), null, 'not asked yet: the first ask covers it');
   assert.equal(askBackFrom(25, 0), null, 'no page yet');
   const page = read('app/reader/page.tsx');
-  const body = page.slice(page.indexOf('const back = askBackFrom('));
-  // Asked once the page settles (a quick scrub back sends one request), from the page on screen, and the remembered
-  // `from` moves down only once the server took it, so a failed ask keeps the sign off pages it never queued.
-  assert.match(body, /^const back = askBackFrom\(trFrom\.current\[id\], pageInChapter\);/);
-  assert.match(body, /setTimeout\(/);
-  assert.match(body, /method: 'POST', json: \{ lang: trLang, from: back \}/);
-  assert.match(body, /\.then\(\(st\) => \{\s*if \(trGen\.current\[id\] !== gen\) return;\s*trFrom\.current\[id\] = Math\.min\(trFrom\.current\[id\] \?\? back, back\);/);
-  assert.match(body, /return \(\) => clearTimeout\(t\);/);
+  // Review (2026-12-11): the server keeps only a chapter's latest ask, so back at 17 then forward to 20 sent 17 then 20,
+  // and 17-19 were dropped again. Asks go out one at a time in the order made, and only ever lower than the lowest sent.
+  assert.match(page, /const ask = \(trChain\.current\[id\] \?\? Promise\.resolve\(\)\)\.catch\(\(\) => \{\}\)\.then\(\(\) =>\s*api<TranslateStatus>\(`\/api\/books\/\$\{encodeURIComponent\(id\)\}\/translations`, \{ method: 'POST', json: \{ lang: trLang, from \} \}\)\);\s*trChain\.current\[id\] = ask;/);
+  assert.match(page, /trFrom\.current\[id\] = from;\s*trSent\.current\[id\] = from;/);
+  assert.match(page, /sendAsk\(id, from\)\n/);
+  // No other path posts a translation ask.
+  assert.equal((page.match(/translations`, \{ method: 'POST'/g) ?? []).length, 1);
+  const body = page.slice(page.indexOf('const t = setTimeout(() => {\n      const back = askBackFrom('));
+  // Worked out when the page has settled, against the lowest page sent; `from` (the sign) moves down only once taken.
+  assert.match(body, /^const t = setTimeout\(\(\) => \{\s*const back = askBackFrom\(trSent\.current\[id\], pageInChapter\);\s*if \(back === null\) return;\s*trSent\.current\[id\] = back;/);
+  assert.match(body, /sendAsk\(id, back\)\s*\.then\(\(st\) => \{\s*if \(trGen\.current\[id\] !== gen\) return;\s*trFrom\.current\[id\] = Math\.min\(trFrom\.current\[id\] \?\? back, back\);/);
+  assert.match(body, /\.catch\(\(\) => \{ if \(trSent\.current\[id\] === back\) trSent\.current\[id\] = trFrom\.current\[id\]; \}\);\s*\}, 600\);\s*return \(\) => clearTimeout\(t\);/);
   assert.match(page, /\}, \[trOn, activeChapter\?\.id, pageInChapter, trLang\]\);/);
 });
