@@ -27,7 +27,7 @@
     "@napi-rs/canvas": "1.2.1",
     "@node-rs/argon2": "^2.2.2",
     "adm-zip": "^0.6.1",
-    "fastify": "^5.12.8",
+    "fastify": "^5.12.9",
     "mupdf": "^1.28.6",
     "node-stream-zip": "^1.17.0",
     "node-unrar-js": "^2.0.2",
