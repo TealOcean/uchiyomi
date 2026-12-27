@@ -56,6 +56,8 @@ export function ReaderSettings({
   translate = false,
   onTranslate,
   onClearTranslations,
+  translateAll = false,
+  onTranslateAll,
   device,
   setDevice,
   autoApplied,
@@ -82,6 +84,12 @@ export function ReaderSettings({
   onTranslate?: (v: boolean) => void;
   /** Admins: drop this chapter's stored translations (2026-12-09). */
   onClearTranslations?: () => void;
+  /**
+   * #519, opt-in under Translate pages: also the text outside speech bubbles (captions, an artbook's names, a contents
+   * page) for this title. Off by default; remembered per title like Translate pages.
+   */
+  translateAll?: boolean;
+  onTranslateAll?: (v: boolean) => void;
   /** This device's own settings (v0.61.0, lib/readerDevice.ts): kept in this browser, never synced. */
   device: DevicePrefs;
   setDevice: (p: Partial<DevicePrefs>) => void;
@@ -190,6 +198,17 @@ export function ReaderSettings({
                   className="shrink-0 rounded-md border border-ink-600 px-2.5 py-1 text-xs text-fog-200 hover:bg-ink-700">
                   {tr('Clear translations')}
                 </button>
+              </div>
+            )}
+            {translate && onTranslateAll && (
+              <div className="mt-3" data-reader-translate-all>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-sm text-fog-200">{tr('Also translate text outside speech bubbles')}</span>
+                  <Switch on={translateAll} onChange={onTranslateAll} label={tr('Also translate text outside speech bubbles')} />
+                </div>
+                <p className="mt-1 text-[11px] leading-snug text-fog-500">
+                  {tr('For artbooks, captions and contents pages: fainter and shorter text is read too, sound effects included. Pages are translated again in this mode.')}
+                </p>
               </div>
             )}
           </div>

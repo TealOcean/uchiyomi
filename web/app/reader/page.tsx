@@ -33,7 +33,7 @@ import { applyCover, clearCover } from '@/lib/theme';
 import { COLOR_FILTER, glide, loadDevicePrefs, saveDevicePrefs, type DevicePrefs } from '@/lib/readerDevice';
 import { ReaderPrefs, loadPrefs, savePrefs, loadSeriesPrefs, saveSeriesPrefs, syncPrefsFromServer, THEME_FILTER, loadSourcePrefs, saveSourcePrefs, clearSourcePrefs, globalPrefsChange, seriesPinChange, titleLook, mergePulled, rememberSeriesSource, seriesSourceOf, rememberSeriesType, seriesTypeOf, rememberLibraryLook, libraryLookOf, type LibraryLook } from '@/lib/readerPrefs';
 import { guessMode, type AutoGuess } from '@/lib/readerAuto';
-import { askBackFrom, canClearTranslations, clearChapterTranslations, pageTranslating, translatedSrc, translating, type TranslateStatus } from '@/lib/readerTranslate';
+import { askBackFrom, canClearTranslations, clearChapterTranslations, pageTranslating, textMode, textQuery, translatedSrc, translating, type TranslateStatus } from '@/lib/readerTranslate';
 import { ReaderSettings } from '@/components/ReaderSettings';
 import { SectionTitle, useImgRetry, useRtl } from '@/components/ui';
 import { PageGrid } from '@/components/PageGrid';
@@ -234,6 +234,8 @@ function ReaderInner() {
   // Translated pages (v0.85.0, lib/readerTranslate.ts): the title's memory like the shift, offered only while the server
   // has the engine and the switch on. Each chapter's translated pages and their stamps, as the server last said.
   const [translate, setTranslate] = useState(false);
+  // #519, opt-in: also the text outside speech bubbles, for this title. Its translations are the server's other set.
+  const [translateAll, setTranslateAll] = useState(false);
   const { data: trOffer } = useQuery({
     queryKey: ['translate-available'],
     queryFn: () => api<{ available: boolean }>('/api/translate'),
@@ -404,6 +406,13 @@ function ReaderInner() {
     setTranslate(v);
     if (seriesId0) saveSeriesPrefs(seriesId0, { translate: v });
   };
+  const applyTranslateAll = (v: boolean) => {
+    // The other mode's pages are another set: what was asked and seen in this one says nothing about it, and an answer
+    // still on its way for this one is dropped.
+    forgetAsks();
+    setTranslateAll(v);
+    if (seriesId0) saveSeriesPrefs(seriesId0, { translateAll: v });
+  };
   const applyZoom = (z: number) => {
     const clamped = Math.max(1, Math.min(3, z));
     setZoom(clamped);
@@ -566,6 +575,7 @@ function ReaderInner() {
       setZoom(memory.zoom && memory.zoom >= 1 ? memory.zoom : 1);
       setSpreadShift(memory.spreadShift === true);
       setTranslate(memory.translate === true);
+      setTranslateAll(memory.translateAll === true);
       titleOpen.current = true;
       setReady(true);
     })();
@@ -953,7 +963,7 @@ function ReaderInner() {
    */
   const onlineSrc = (ch: Chapter, i: number): string => {
     const src = (device.fitPages ? img.pageFit(ch.id, flat[i].number, fitFor(i), flat[i].contentVersion) : img.page(ch.id, flat[i].number, undefined, flat[i].contentVersion));
-    return translatedSrc(src, trLang, trOn ? trStatus[ch.id]?.pages[flat[i].number] : undefined);
+    return translatedSrc(src, trLang, trOn ? trStatus[ch.id]?.pages[flat[i].number] : undefined, translateAll);
   };
 
   // ---- the webtoon column fetches ahead of its window, as bytes (v0.61.0) ----
@@ -2087,7 +2097,7 @@ function ReaderInner() {
   const trChain = useRef<Record<string, Promise<unknown>>>({});
   const sendAsk = (id: string, from: number) => {
     const ask = (trChain.current[id] ?? Promise.resolve()).catch(() => {}).then(() =>
-      api<TranslateStatus>(`/api/books/${encodeURIComponent(id)}/translations`, { method: 'POST', json: { lang: trLang, from }, signal: AbortSignal.timeout(20_000) }));
+      api<TranslateStatus>(`/api/books/${encodeURIComponent(id)}/translations`, { method: 'POST', json: { lang: trLang, from, ...textMode(translateAll) }, signal: AbortSignal.timeout(20_000) }));
     trChain.current[id] = ask;
     return ask;
   };
@@ -2105,7 +2115,7 @@ function ReaderInner() {
     if (!trOn || !activeChapter || activeChapter.offline) return;
     askTranslation(activeChapter.id, Math.max(1, pageInChapter));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trOn, activeChapter?.id, trEpoch]);
+  }, [trOn, activeChapter?.id, trEpoch, translateAll]);
   // Back before the lowest page the chapter was asked from (2026-12-11): ask again from here once the page settles, so a
   // quick scrub back sends one request. The server keeps the pages already done and puts the rest from here on first.
   useEffect(() => {
@@ -2127,7 +2137,7 @@ function ReaderInner() {
     }, 600);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trOn, activeChapter?.id, pageInChapter, trLang]);
+  }, [trOn, activeChapter?.id, pageInChapter, trLang, translateAll]);
   const trHere = activeChapter ? trStatus[activeChapter.id] : undefined;
   useEffect(() => {
     if (!trOn || !nextId || !trHere || trHere.pending > 0) return;
@@ -2141,13 +2151,13 @@ function ReaderInner() {
       if (document.visibilityState !== 'visible') return;
       for (const id of trPendingIds.split(' ')) {
         const gen = trGen.current[id];
-        api<TranslateStatus>(`/api/books/${encodeURIComponent(id)}/translations?lang=${encodeURIComponent(trLang)}`)
+        api<TranslateStatus>(`/api/books/${encodeURIComponent(id)}/translations?lang=${encodeURIComponent(trLang)}${textQuery(translateAll)}`)
           .then((st) => { if (trGen.current[id] === gen) setTrStatus((cur) => ({ ...cur, [id]: st })); })
           .catch(() => {});
       }
     }, 5000);
     return () => clearInterval(t);
-  }, [trPendingIds, trLang]);
+  }, [trPendingIds, trLang, translateAll]);
   const trLine = trOn && activeChapter ? translating(trHere, activeChapter.pages.length) : null;
   // Clear translations (admins, 2026-12-09): the chapter's stored translations go; its status is forgotten, and the page
   // on screen is asked for again only while the switch is on (the rest follow as they are read).
@@ -2729,6 +2739,8 @@ function ReaderInner() {
             translate={translate}
             onTranslate={trOffer?.available ? applyTranslate : undefined}
             onClearTranslations={canClearTranslations(user?.role, serverOnline, activeChapter?.id) ? clearTranslations : undefined}
+            translateAll={translateAll}
+            onTranslateAll={trOffer?.available ? applyTranslateAll : undefined}
             device={device}
             setDevice={setDevice}
             autoApplied={autoApplied}

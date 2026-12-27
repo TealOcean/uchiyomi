@@ -365,3 +365,91 @@ test('no helper configured: today\'s path and today\'s key', { skip }, async () 
   assert.equal(row.engine, 'small-v1');
   assert.equal(row.regions[0].vision, undefined);
 });
+
+// ---- #519 (upstream's translate ahead and "text outside speech bubbles") through the helper ----
+
+const askAhead = (series: string, books: string[], extra: Record<string, unknown> = {}) =>
+  app.inject({ method: 'POST', url: `/api/series/${series}/translations`, headers: as(), payload: { lang: 'en', books, ...extra } });
+
+test('#519: text outside bubbles goes to the helper too, into its own translations', { skip }, async () => {
+  const r = await app.inject({ method: 'POST', url: `/api/books/${A}/translations`, headers: as(), payload: { lang: 'en', from: 1, text: 'all' } });
+  assert.equal(r.statusCode, 202, r.body);
+  await queue._queueSettled();
+  assert.deepEqual(events, ['helper:POST /v1/pages?lang=ja', 'chat', 'helper:GET /v1/pages/page-1/patches']);
+  // Reintroduce by not handing `all` to translateWithHelper: a contents page's numbers are blanked as noise.
+  assert.match(told[0].system, /tables of contents are translated too/);
+  const [row] = await rows(A);
+  // Reintroduce by putting `-all` last: the page is not taken for a helper's, and OCR reads it.
+  assert.equal(row.engine, 'small-v1-all-vision');
+  assert.deepEqual((await status(A)).pages, {}, 'the default mode has none of it');
+  const all = (await app.inject({ method: 'GET', url: `/api/books/${A}/translations?lang=en&text=all`, headers: as() })).json();
+  assert.deepEqual(Object.keys(all.pages), ['1']);
+});
+
+test('#519: a chapter translated ahead is stored where its reader looks, and is known to be done', { skip }, async () => {
+  const r = await askAhead(JA, [A]);
+  assert.equal(r.statusCode, 202, r.body);
+  await queue._queueSettled();
+  assert.equal((await rows(A))[0].engine, 'small-v1-vision');
+  assert.deepEqual(Object.keys((await status(A)).pages), ['1']);
+  // Reintroduce by reading one key for the whole series: the helper's page counts as not done, and is queued again.
+  const again = await askAhead(JA, [A]);
+  assert.deepEqual([again.json().queued, again.json().already], [0, 1]);
+});
+
+test('#519: with text outside bubbles on, a page the helper was down for is kept and tried again', { skip }, async () => {
+  step1 = [{ status: 503 }, readOk];
+  await askAhead(JA, [A], { text: 'all' });
+  await queue._queueSettled();
+  // Reintroduce by looking the ask up as `book:lang`: it is not found, and the page is dropped.
+  assert.deepEqual((await rows(A)).map((x: any) => [x.engine, x.status]), [['small-v1-all-vision', 'done']]);
+  assert.equal(waits.length, 1);
+});
+
+test('#519: a chapter the helper does not read, translated ahead, is not held up by one waiting for it', { skip }, async () => {
+  step1 = [{ status: 503 }, { status: 503 }, readOk];
+  await askAhead(JA, [A]);
+  await askAhead(FR, [F]);
+  await queue._queueSettled();
+  assert.ok(events.indexOf('ocr') < events.lastIndexOf('helper:POST /v1/pages?lang=ja'), events.join(', '));
+  assert.equal((await rows(F))[0].engine, 'small-v1');
+  assert.equal((await rows(A))[0].status, 'done');
+});
+
+test('#519: cancelling the last chapter waiting for the helper ends the wait, and nothing says it is waiting', { skip }, async () => {
+  retry._setVisionClockForTests(null);
+  try {
+    step1 = [{ status: 503 }];
+    await askAhead(JA, [A]);
+    while (queue.queueProblem() !== retry.DOWN_PROBLEM) await new Promise((r) => setTimeout(r, 5));
+    const t0 = Date.now();
+    const r = await app.inject({ method: 'DELETE', url: `/api/series/${JA}/translations?lang=en`, headers: as() });
+    assert.equal(r.json().cancelled, 1);
+    await queue._queueSettled();
+    // Reintroduce by not waking the wait: the worker sleeps out its 5 s, and the problem stays on every status.
+    assert.ok(Date.now() - t0 < 3000);
+    assert.equal(queue.queueProblem(), null);
+    assert.deepEqual(await rows(A), []);
+  } finally {
+    retry._setVisionClockForTests({ now: () => clock, sleep: async (ms) => { waits.push(ms); clock += ms; } });
+  }
+});
+
+test('#519: an ask made while the worker decides to wait for the helper is not left waiting with it', { skip }, async () => {
+  retry._setVisionClockForTests(null);
+  try {
+    step1 = [{ status: 503 }];
+    await askAhead(JA, [A]);
+    while (queue.queueProblem() !== retry.DOWN_PROBLEM) await new Promise((r) => setImmediate(r));
+    // The problem is set before the wait starts: this ask lands in between, or just after.
+    const t0 = Date.now();
+    queue.requestPages(F, 'en', [1]);
+    while (!(await rows(F)).length) await new Promise((r) => setTimeout(r, 5));
+    // Reintroduce by waiting without looking again: the French page sits out the helper's 5 s.
+    assert.ok(Date.now() - t0 < 3000);
+  } finally {
+    queue.clearQueue();
+    await queue._queueSettled();
+    retry._setVisionClockForTests({ now: () => clock, sleep: async (ms) => { waits.push(ms); clock += ms; } });
+  }
+});

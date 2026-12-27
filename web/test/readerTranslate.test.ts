@@ -5,7 +5,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { askBackFrom, canClearTranslations, clearChapterTranslations, isTranslationSwap, pageTranslating, translatedSrc, translating, type TranslateStatus } from '../lib/readerTranslate';
+import {
+  aheadProgress, askBackFrom, canClearTranslations, clearChapterTranslations, isTranslationSwap, nextUnread, pageTranslating, textMode, textQuery,
+  translatedSrc, translating, type AheadStatus, type TranslateStatus,
+} from '../lib/readerTranslate';
 
 const read = (p: string) => readFileSync(join(__dirname, '..', p), 'utf8');
 const st = (o: Partial<TranslateStatus> = {}): TranslateStatus => ({ available: true, problem: null, pages: {}, failed: [], pending: 0, ...o });
@@ -35,7 +38,7 @@ test('the reader asks from the page it is on, polls only while pages wait, and s
   // Reintroduce polling whatever the state: every open reader asks the server every 5 s for ever.
   assert.match(page, /const trPendingIds = trOn \? Object\.keys\(trStatus\)\.filter\(\(id\) => trStatus\[id\]\.pending > 0\)/);
   assert.match(page, /if \(document\.visibilityState !== 'visible'\) return;/);
-  assert.match(page, /return translatedSrc\(src, trLang, trOn \? trStatus\[ch\.id\]\?\.pages\[flat\[i\]\.number\] : undefined\);/);
+  assert.match(page, /return translatedSrc\(src, trLang, trOn \? trStatus\[ch\.id\]\?\.pages\[flat\[i\]\.number\] : undefined, translateAll\);/);
   // The title's memory, like the spread shift.
   assert.match(page, /setTranslate\(memory\.translate === true\);/);
   assert.match(page, /saveSeriesPrefs\(seriesId0, \{ translate: v \}\)/);
@@ -138,6 +141,8 @@ test('the translating sign on an ordinary paged page covers the drawn image, not
 test('only the swap to a translated page waits for the new image; any other change of address is at once', () => {
   assert.equal(isTranslationSwap('/img/books/b_1/page/3', '/img/books/b_1/page/3?tl=en&tv=17'), true);
   assert.equal(isTranslationSwap('/img/books/b_1/page/3?fit=1080', '/img/books/b_1/page/3?fit=1080&tl=en&tv=17'), true);
+  // Reintroduce by not knowing `tx=all` (#519): with text outside bubbles on, the page flashes empty at every swap.
+  assert.equal(isTranslationSwap('/img/books/b_1/page/3?fit=1080', '/img/books/b_1/page/3?fit=1080&tl=en&tx=all&tv=17'), true);
   assert.equal(isTranslationSwap('/img/books/b_1/page/3?fit=1080', '/img/books/b_1/page/3?fit=1440'), false, 'fit width');
   assert.equal(isTranslationSwap('/img/books/b_1/page/3', '/img/books/b_1/page/4?tl=en&tv=17'), false, 'another page');
   const img = read('components/ReaderPage.tsx');
@@ -173,7 +178,7 @@ test('going back before the page a chapter was asked from asks again from there,
   const page = read('app/reader/page.tsx');
   // Review (2026-12-11): the server keeps only a chapter's latest ask, so back at 17 then forward to 20 sent 17 then 20,
   // and 17-19 were dropped again. Asks go out one at a time in the order made, and only ever lower than the lowest sent.
-  assert.match(page, /const ask = \(trChain\.current\[id\] \?\? Promise\.resolve\(\)\)\.catch\(\(\) => \{\}\)\.then\(\(\) =>\s*api<TranslateStatus>\(`\/api\/books\/\$\{encodeURIComponent\(id\)\}\/translations`, \{ method: 'POST', json: \{ lang: trLang, from \}, signal: AbortSignal\.timeout\(20_000\) \}\)\);\s*trChain\.current\[id\] = ask;/);
+  assert.match(page, /const ask = \(trChain\.current\[id\] \?\? Promise\.resolve\(\)\)\.catch\(\(\) => \{\}\)\.then\(\(\) =>\s*api<TranslateStatus>\(`\/api\/books\/\$\{encodeURIComponent\(id\)\}\/translations`, \{ method: 'POST', json: \{ lang: trLang, from, \.\.\.textMode\(translateAll\) \}, signal: AbortSignal\.timeout\(20_000\) \}\)\);\s*trChain\.current\[id\] = ask;/);
   assert.match(page, /trFrom\.current\[id\] = from;\s*trSent\.current\[id\] = from;/);
   assert.match(page, /sendAsk\(id, from\)\n/);
   // No other path posts a translation ask.
@@ -183,7 +188,7 @@ test('going back before the page a chapter was asked from asks again from there,
   assert.match(body, /^const t = setTimeout\(\(\) => \{\s*const back = askBackFrom\(trSent\.current\[id\], pageInChapter\);\s*if \(back === null\) return;\s*trSent\.current\[id\] = back;/);
   assert.match(body, /sendAsk\(id, back\)\s*\.then\(\(st\) => \{\s*if \(trGen\.current\[id\] !== gen\) return;\s*trFrom\.current\[id\] = Math\.min\(trFrom\.current\[id\] \?\? back, back\);/);
   assert.match(body, /\.catch\(\(\) => \{ if \(trSent\.current\[id\] === back\) trSent\.current\[id\] = trFrom\.current\[id\]; \}\);\s*\}, 600\);\s*return \(\) => clearTimeout\(t\);/);
-  assert.match(page, /\}, \[trOn, activeChapter\?\.id, pageInChapter, trLang\]\);/);
+  assert.match(page, /\}, \[trOn, activeChapter\?\.id, pageInChapter, trLang, translateAll\]\);/);
 });
 
 test('refreshing edited pages forgets what was asked, so the chapter on screen is asked again', () => {
@@ -202,5 +207,62 @@ test('refreshing edited pages forgets what was asked, so the chapter on screen i
   assert.match(refresh, /cleanupAnchor\.current = anchor;\s*forgetAsks\(\);\s*if \(!anchor\) setTrEpoch\(\(e\) => e \+ 1\);/);
   // An ask that fails after a forget or a clear no longer forgets the newer ask made since.
   assert.match(page, /\.catch\(\(\) => \{ if \(trGen\.current\[id\] === gen\) trAsked\.current\.delete\(id\); \}\);/);
-  assert.match(page, /askTranslation\(activeChapter\.id, Math\.max\(1, pageInChapter\)\);\s*\/\/ eslint-disable-next-line react-hooks\/exhaustive-deps\s*\}, \[trOn, activeChapter\?\.id, trEpoch\]\);/);
+  assert.match(page, /askTranslation\(activeChapter\.id, Math\.max\(1, pageInChapter\)\);\s*\/\/ eslint-disable-next-line react-hooks\/exhaustive-deps\s*\}, \[trOn, activeChapter\?\.id, trEpoch, translateAll\]\);/);
+});
+
+// ---- #519 ----
+
+test('#519: "Also translate text outside speech bubbles" asks for and shows its own translations; off, every address is as before', () => {
+  // Reintroduce by dropping `tx=all`: the opt-in reader is shown the default mode's picture (or none at all).
+  assert.equal(translatedSrc('/img/books/b_1/page/3', 'en', '17', true), '/img/books/b_1/page/3?tl=en&tx=all&tv=17');
+  assert.equal(translatedSrc('/img/books/b_1/page/3', 'en', '17', false), '/img/books/b_1/page/3?tl=en&tv=17');
+  assert.equal(translatedSrc('/img/books/b_1/page/3', 'en', undefined, true), '/img/books/b_1/page/3');
+  // Reintroduce by always sending `text`: the default reader's requests change shape.
+  assert.deepEqual([textMode(false), textQuery(false)], [{}, '']);
+  assert.deepEqual([textMode(true), textQuery(true)], [{ text: 'all' }, '&text=all']);
+  const page = read('app/reader/page.tsx');
+  assert.match(page, /setTranslateAll\(memory\.translateAll === true\);/);
+  assert.match(page, /json: \{ lang: trLang, from, \.\.\.textMode\(translateAll\) \}/);
+  // A switch under Translate pages, and only while that is on.
+  // Reintroduce by showing it always: a reader with translation off sees a switch that does nothing.
+  assert.match(read('components/ReaderSettings.tsx'), /\{translate && onTranslateAll && \(/);
+});
+
+test('#519: the next unread chapters to translate ahead are the unread ones after the last read, in reading order', () => {
+  const b = (number: number, completed = false, pruned = false) => ({ id: `b${number}`, number, pruned, readProgress: completed ? { completed } : null });
+  // Chapter 2 was skipped long ago; reading is at 4. Reintroduce by taking every unread: chapter 2 comes first.
+  assert.deepEqual(nextUnread([b(5), b(1, true), b(2), b(3, true), b(4, true), b(6), b(7)], 2).map((x) => x.number), [5, 6]);
+  // A chapter whose file is gone has no pages to translate.
+  assert.deepEqual(nextUnread([b(1, true), b(2, false, true), b(3)], 5).map((x) => x.number), [3]);
+  // All read after the last: from the start of what is unread; nothing read yet: from chapter 1.
+  assert.deepEqual(nextUnread([b(1), b(2, true)], 3).map((x) => x.number), [1]);
+  assert.deepEqual(nextUnread([b(2), b(1)], 1).map((x) => x.number), [1]);
+});
+
+test('#519: the band counts the chapters still waiting and their pages, and offers Cancel only for ones the viewer may stop', () => {
+  const s = (chapters: AheadStatus['chapters']): AheadStatus => ({ available: true, problem: null, chapters });
+  assert.equal(aheadProgress(s([])), null, 'nothing waits: no band');
+  assert.equal(aheadProgress({ ...s([{ id: 'a', number: 1, pages: 10, done: 2, waiting: 8, mine: true }]), available: false }), null);
+  // Reintroduce by summing `waiting` instead of `done`: the ring runs backwards.
+  assert.deepEqual(aheadProgress(s([
+    { id: 'a', number: 1, pages: 10, done: 4, waiting: 6, mine: false },
+    { id: 'b', number: 2, pages: 20, done: 0, waiting: 20, mine: true },
+  ])), { chapters: 2, done: 4, total: 30, mine: true });
+  assert.equal(aheadProgress(s([{ id: 'a', number: 1, pages: 10, done: 0, waiting: 10, mine: false }]))?.mine, false);
+  // The series page: a chapter's menu, the select bar and More, each only while the server offers it.
+  const series = read('app/series/page.tsx');
+  assert.match(series, /onTranslate=\{ahead\.available && !b\.pruned && authStatus !== 'offline' \?/);
+  assert.match(series, /\{ahead\.available && <button disabled=\{acting \|\| !translatable\.length\} onClick=\{bulkTranslate\}/);
+  assert.match(series, /mayTranslate: ahead\.available && aheadUnread\.length > 0,/);
+  // Reintroduce by not turning Translate pages on: a chapter translated ahead opens with its original pages.
+  assert.match(read('components/TranslateAhead.tsx'), /saveSeriesPrefs\(seriesId, \{ translate: true \}\);/);
+});
+
+test('#519: switching the mode forgets what was asked, so an answer on its way for the other mode is dropped', () => {
+  // Reintroduce by clearing trAsked and the status alone: a late answer puts the other mode's stamps back, and the asks
+  // from an earlier page (trSent) are taken for this mode's.
+  const page = read('app/reader/page.tsx');
+  assert.match(page, /const applyTranslateAll = \(v: boolean\) => \{[^}]*forgetAsks\(\);\s*setTranslateAll\(v\);/);
+  // Every poll asks about the mode shown.
+  assert.match(page, /translations\?lang=\$\{encodeURIComponent\(trLang\)\}\$\{textQuery\(translateAll\)\}`/);
 });
