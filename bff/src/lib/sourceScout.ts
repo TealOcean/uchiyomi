@@ -515,8 +515,15 @@ async function afterFollow(seriesId: string, need: Need, brings: readonly number
   await backFirst(seriesId);
 }
 
+/**
+ * The database's time now, as text: a look's start is compared with `asked_at`, which the database stamps. The server's
+ * own clock can be behind it (a database on another machine or in a container), and the request just looked at then
+ * passes for one that came in meanwhile. Text, not a Date, which would cut the microseconds off.
+ */
+const dbNow = async (): Promise<string> => (await q<{ t: string }>('SELECT clock_timestamp()::text AS t'))[0].t;
+
 /** Write what a scout found onto its request row: its backoff, or the row dropped when nothing is needed. */
-export async function settleScout(seriesId: string, reason: ScoutReason, out: ScoutOutcome, started: Date): Promise<void> {
+export async function settleScout(seriesId: string, reason: ScoutReason, out: ScoutOutcome, started: Date | string): Promise<void> {
   if (!out.nextAt) {
     // A request that came in while it looked (asked_at after the start) stands, and is looked at next.
     await q('DELETE FROM series_scout WHERE series_id = $1 AND asked_at <= $2', [seriesId, started]).catch(() => {});
@@ -606,7 +613,7 @@ export async function scoutTick(): Promise<(ScoutOutcome & { seriesId: string })
     if (!(await scoutOn())) return null;
     const pick = (await nextRequested()) ?? (await idlePick());
     if (!pick) return null;
-    const started = new Date();
+    const started = await dbNow();
     const out = await runScout(pick.seriesId, pick);
     await settleScout(pick.seriesId, pick.reason, out, started);
     if (out.followed) {
@@ -739,7 +746,7 @@ export async function storeLook(): Promise<StoreLook | null> {
     } else {
       for (const x of ask) {
         if (runtime.stopping) break;
-        const started = new Date();
+        const started = await dbNow();
         const r = await runScout(x.id, { only: got.sourceId });
         if (r.verdict === 'followed') {
           out.followed.push(x.id);

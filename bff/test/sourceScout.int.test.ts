@@ -318,6 +318,19 @@ test('one look at a time, and none with the switch off', { skip }, async () => {
   assert.equal(searched.size, 0);
 });
 
+test('a look answers its request when the server\'s clock is behind the database\'s', { skip }, async (t) => {
+  await q('DELETE FROM series_sources WHERE series_id = $1', [SER]);
+  await q(`INSERT INTO series_scout (series_id, reason, priority) VALUES ($1, 'stuck', 2)
+           ON CONFLICT (series_id) DO UPDATE SET next_at = now(), priority = 2, asked_at = now()`, [SER]);
+  await q('UPDATE server_settings SET auto_follow_on_failure = true WHERE id = 1');
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() - 30_000 });
+  const out = await sc.scoutTick();
+  t.mock.timers.reset();
+  assert.equal(out?.seriesId, SER);
+  // Reintroduce by starting the look at `new Date()`: the request looks newer than the look, and keeps its place.
+  assert.equal((await q('SELECT priority FROM series_scout WHERE series_id = $1', [SER]))[0].priority, 0);
+});
+
 test('with nothing put forward, a behind series none of whose sources can be asked is picked', { skip }, async () => {
   await q('DELETE FROM series_scout WHERE series_id = $1', [SER]);
   const out = await sc.scoutTick();

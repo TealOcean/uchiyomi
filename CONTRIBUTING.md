@@ -42,6 +42,17 @@ SQL, so they run against a real Postgres and are skipped unless you point them a
 TEST_DATABASE_URL=postgres://test:test@127.0.0.1:5432/uchiyomi_test npm test
 ```
 
+To run the server's suite as CI does, on Linux with a Postgres of its own (needs only Docker):
+
+```
+scripts/test-linux.sh                 # everything
+scripts/test-linux.sh translate opds  # the files whose names contain these
+```
+
+A few tests can only pass there (the container's entrypoint, GNU `tar`, a case-sensitive disk). It works on a copy of
+your working tree and removes its containers and data however it ends. `TEST_SHARDS` sets how many files run
+at once (8 by default).
+
 CI runs both suites (with a throwaway Postgres) on every pull request.
 
 The development stack runs a pinned Supabase PostgreSQL 17 image (Supabase publishes no 18). A `yomi_pgdata`
