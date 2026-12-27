@@ -11466,6 +11466,57 @@ paths:
           description: "Forbidden: token scope, account permission or age limit"
         "404":
           description: Not found, or not visible to this account
+  /api/admin/books/{id}/translations/clear:
+    post:
+      tags:
+        - admin
+      summary: Delete a chapter's stored translations, so its pages are translated again as they are read.
+      operationId: postApiAdminBooksIdTranslationsClear
+      description: >-
+        Requires an admin account and a token carrying the admin scope. Scopes only ever restrict. Deletes every stored
+        translation of the chapter, in every language and engine, with the page-vision helper's caption patches. Nothing
+        is translated again until a page is read.
+      security:
+        - bearer: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - confirm
+              properties:
+                confirm:
+                  type: boolean
+                  enum:
+                    - true
+      responses:
+        "200":
+          description: The number of stored pages deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - cleared
+                properties:
+                  cleared:
+                    type: integer
+        "400":
+          description: "`bad_clear`: the body has no `confirm: true`"
+        "401":
+          description: Not authenticated
+        "403":
+          description: "Forbidden: token scope, account permission or age limit"
+        "404":
+          description: Not found, or not visible to this account
   /api/admin/books/{id}/confirm-short:
     post:
       tags:

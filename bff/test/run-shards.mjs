@@ -11,10 +11,15 @@
 //   TEST_SHARDS=3 (default) sets how many files run at once. Extra arguments narrow the files: a substring each.
 //   TEST_TIMEOUT_MS (5 min) fails one test that runs longer; TEST_FILE_TIMEOUT_MS (10 min) stops a whole file.
 //
+// It leaves nothing behind, however it ends (Ctrl-C and SIGTERM included): each file gets a temp folder and a CONFIG_DIR
+// of its own, removed when the file is done, whatever the tests in it forgot; the workers' databases are dropped at the
+// end; and a file still running is stopped with everything under it. The folder is in the real /tmp, never a symlink to
+// it: the page editor refuses a chapter reached through one, which is what macOS's own temp folder is.
+//
 // The output of a file is printed in one piece when it ends, so parallel files never interleave. The exit code is 1
 // when any file failed (or could not run), and the summary at the end names them.
 import { spawn } from 'node:child_process';
-import { readdirSync, statSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import pg from 'pg';
 
@@ -47,7 +52,8 @@ const dbUrl = (k) => {
 
 // A database that has just started can refuse connections for a few seconds (the image's entrypoint restarts it
 // once after initialising), so the first connect is retried briefly rather than failing every file at once.
-async function connectAdmin() {
+const STARTING = new Set(['ECONNREFUSED', 'ECONNRESET', '57P03']);
+async function connectAdmin(retries = 30) {
   for (let tries = 0; ; tries++) {
     const c = new pg.Client({ connectionString: admin.toString() });
     try {
@@ -55,7 +61,7 @@ async function connectAdmin() {
       return c;
     } catch (e) {
       await c.end().catch(() => {});
-      if (tries >= 30 || e?.code !== 'ECONNREFUSED') throw e;
+      if (tries >= retries || !STARTING.has(e?.code)) throw e;
       await new Promise((r) => setTimeout(r, 1000));
     }
   }
@@ -79,26 +85,65 @@ async function freshDb(k) {
 const testLimitMs = Number(process.env.TEST_TIMEOUT_MS) || 5 * 60_000;
 const fileLimitMs = Number(process.env.TEST_FILE_TIMEOUT_MS) || 10 * 60_000;
 
+// Short on purpose: tests put Unix sockets in it, whose path may be about 100 characters at most.
+const runDir = mkdtempSync(join(realpathSync('/tmp'), 'uchi-t-'));
+const running = new Set();
+
+/** Removes a folder, a read-only one inside it included (some tests take the write bit away and may be stopped there). */
+function removeTree(dir) {
+  try { rmSync(dir, { recursive: true, force: true }); return; } catch { /* made writable below, then again */ }
+  const open = (d) => {
+    chmodSync(d, 0o700);
+    for (const e of readdirSync(d)) if (lstatSync(join(d, e)).isDirectory()) open(join(d, e));
+  };
+  try { open(dir); rmSync(dir, { recursive: true, force: true }); } catch (e) { console.error(`run-shards: could not remove ${dir}: ${e.message}`); }
+}
+const killGroup = (child) => { try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } };
+
+let cleaning = null;
+/** Everything this run made. Once: a second signal waits for the first one's cleanup. */
+const cleanup = () => (cleaning ??= (async () => {
+  for (const child of running) killGroup(child);
+  try {
+    const c = await connectAdmin(2);
+    try {
+      for (let k = 1; k <= workers; k++) await c.query(`DROP DATABASE IF EXISTS "${new URL(dbUrl(k)).pathname.slice(1)}" WITH (FORCE)`);
+    } finally { await c.end(); }
+  } catch (e) { console.error(`run-shards: could not drop the test databases: ${e?.message || e}`); }
+  removeTree(runDir);
+})());
+let stopping = false;
+for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+  process.on(sig, () => { stopping = true; void cleanup().then(() => process.exit(code)); });
+}
+
 function runFile(f, k) {
   return new Promise((resolve) => {
     const started = Date.now();
+    const tmp = join(runDir, String(k));
+    mkdirSync(join(tmp, 'config'), { recursive: true });
     const child = spawn(process.execPath, ['--import', 'tsx', '--test', '--test-concurrency=1', `--test-timeout=${testLimitMs}`, join('test', f)], {
       cwd: bff,
-      env: { ...process.env, TEST_DATABASE_URL: dbUrl(k) },
+      env: { ...process.env, TEST_DATABASE_URL: dbUrl(k), TMPDIR: tmp, CONFIG_DIR: join(tmp, 'config') },
       stdio: ['ignore', 'pipe', 'pipe'],
       // Its own process group, so a stop reaches the test process `node --test` starts under it too.
       detached: true,
     });
+    running.add(child);
     const out = [];
     child.stdout.on('data', (d) => out.push(d));
     child.stderr.on('data', (d) => out.push(d));
     let timedOut = false;
     const limit = setTimeout(() => {
       timedOut = true;
-      try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+      killGroup(child);
     }, fileLimitMs);
     child.on('close', (code, signal) => {
       clearTimeout(limit);
+      running.delete(child);
+      // Anything the file started and left running goes with it.
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* nothing left */ }
+      removeTree(tmp);
       const note = timedOut ? `\nrun-shards: ${f} was still running after ${fileLimitMs / 60_000} min and was stopped; its output so far is above\n` : '';
       resolve({ f, code: timedOut ? 1 : code ?? 1, signal, ms: Date.now() - started, text: Buffer.concat(out).toString() + note });
     });
@@ -114,7 +159,7 @@ const queue = [...files];
 const results = [];
 const t0 = Date.now();
 async function worker(k) {
-  for (let f = queue.shift(); f; f = queue.shift()) {
+  for (let f = queue.shift(); f && !stopping; f = queue.shift()) {
     let r;
     try {
       await freshDb(k);
@@ -130,6 +175,7 @@ async function worker(k) {
 
 console.log(`run-shards: ${files.length} files on ${workers} workers`);
 await Promise.all(Array.from({ length: workers }, (_, i) => worker(i + 1)));
+await cleanup();
 
 const failed = results.filter((r) => r.code !== 0);
 const total = { tests: 0, pass: 0, fail: 0, skipped: 0 };
