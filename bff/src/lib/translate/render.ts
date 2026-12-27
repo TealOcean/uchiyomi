@@ -34,6 +34,12 @@ export interface Region {
   /** What OCR read there, and the height of its lettering (its lines' thickness, px). */
   source: string;
   letter: number;
+  /**
+   * #519, "Also translate text outside speech bubbles": set even when it is short and not in a closed bubble. By default
+   * a few characters outside a bubble are taken for a sound effect and left as drawn -- which also left an artbook's
+   * two-character name, and a short bubble whose outline the fill leaked through, untranslated. Absent by default.
+   */
+  keep?: true;
   /** What the page-vision helper found here (vision.ts); absent on pages read by OCR. */
   vision?: VisionData;
 }
@@ -494,7 +500,7 @@ export async function renderPage(bytes: Buffer, input: Region[], lang: string, f
       // Not in a closed bubble: a caption or a sound effect drawn on the art. A few characters (咚咚, ドン) are a sound
       // effect, left as drawn; anything longer is a caption, set in a rounded box.
       const { r } = first;
-      if (!opts.onArt?.has(original.get(r) ?? r) && [...r.source.replace(/[\s.…!?！？。、~～-]/g, '')].length <= 3) {
+      if (!r.keep && !opts.onArt?.has(original.get(r) ?? r) && [...r.source.replace(/[\s.…!?！？。、~～-]/g, '')].length <= 3) {
         if (entry) entry.outcome = 'sfx-skip';
         continue;
       }

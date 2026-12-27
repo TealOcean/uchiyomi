@@ -1,6 +1,6 @@
 {
   "name": "yomi-bff",
-  "version": "0.111.1",
+  "version": "0.114.0",
   "private": true,
   "type": "commonjs",
   "engines": {
@@ -22,7 +22,7 @@
     "@fastify/multipart": "^10.1.10",
     "@fastify/rate-limit": "^11.3.1",
     "@fastify/static": "^11.0.0",
-    "@fastify/swagger": "^9.9.6",
+    "@fastify/swagger": "^9.10.0",
     "@fastify/swagger-ui": "^6.1.5",
     "@napi-rs/canvas": "1.2.1",
     "@node-rs/argon2": "^2.2.2",

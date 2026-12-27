@@ -26,6 +26,7 @@ async function helperBytes(bytes: Buffer): Promise<Buffer> {
 
 export async function translateWithHelper(
   cfg: VisionConfig, bytes: Buffer, sourceBase: string, lang: string, model: Engine['model'], context: () => Promise<PageContext>,
+  all = false,
 ): Promise<{ regions: Region[]; patches: Patch[] | null; names: Name[] }> {
   const page = await readPage(cfg, await helperBytes(bytes), sourceBase);
   const units = page.regions.filter(translatable);
@@ -34,7 +35,7 @@ export async function translateWithHelper(
   if (units.length) {
     // pageText reads only each unit's text; the helper's readings are not OCR's, so the page itself is not sent.
     const bubbles = units.map((r) => ({ box: r.box, vertical: false, text: r.text.trim(), score: 1, lines: r.blocks }));
-    const ans = await model.chat(systemPrompt(lang), pageText(bubbles, await context(), false), answerSchema(units.length));
+    const ans = await model.chat(systemPrompt(lang, all), pageText(bubbles, await context(), false), answerSchema(units.length));
     ({ lines, names } = parseAnswer(ans.text, units.length));
   }
   // The translation is paid for by now: a helper gone between the steps, or a key turned down meanwhile, costs the

@@ -42,8 +42,16 @@ async function previousLines(bookId: string, pageNo: number, lang: string, engin
   return lines.slice(-CONTEXT_LINES);
 }
 
-/** Translates one page into `lang` and stores it. Throws on failure (the queue records it). */
-export async function translatePage(bookId: string, pageNo: number, lang: string, engine: string): Promise<void> {
+/**
+ * Translates one page into `lang` and stores it. Throws on failure (the queue records it).
+ *
+ * `all` (#519, opt-in, "Also translate text outside speech bubbles"): the OCR keeps fainter text (ocrCore.ts
+ * RELAXED), the model is told that captions, titles and contents pages are text to translate rather than noise, and every
+ * region is marked `keep` so the picture also sets the short texts it leaves alone by default (render.ts). The default
+ * path is exactly what it was. A page the page-vision helper reads has its captions found either way; there `all` only
+ * changes what the model is told, and a sound effect is still never translated.
+ */
+export async function translatePage(bookId: string, pageNo: number, lang: string, engine: string, all = false): Promise<void> {
   const b = await one<{ file: string; root: string | null; series_id: string; title: string }>(
     `SELECT b.file, b.root, b.series_id, s.title FROM lib_books b JOIN lib_series s ON s.id = b.series_id WHERE b.id = $1`, [bookId]);
   if (!b) throw new Error('the chapter is gone');
@@ -63,9 +71,9 @@ export async function translatePage(bookId: string, pageNo: number, lang: string
   let newNames: Name[] = [];
   if (helper) {
     ({ regions, patches, names: newNames } = await translateWithHelper(helper, page.bytes, base(src), lang, e.model,
-      async () => ({ title: b.title, sourceLang: src, names: await knownNames(), previous: await previousLines(bookId, pageNo, lang, engine) })));
+      async () => ({ title: b.title, sourceLang: src, names: await knownNames(), previous: await previousLines(bookId, pageNo, lang, engine) }), all));
   }
-  const bubbles = helper ? [] : bubblesOf((await e.ocr.read(page.bytes, base(src))).lines, base(src));
+  const bubbles = helper ? [] : bubblesOf((await (all ? e.ocr.read(page.bytes, base(src), undefined, { relaxed: true }) : e.ocr.read(page.bytes, base(src)))).lines, base(src));
   if (bubbles.length) {
     const names = await knownNames();
     const previous = await previousLines(bookId, pageNo, lang, engine);
@@ -79,17 +87,18 @@ export async function translatePage(bookId: string, pageNo: number, lang: string
       : msg;
     let ans;
     try {
-      ans = await e.model.chat(systemPrompt(lang), content, answerSchema(bubbles.length));
+      ans = await e.model.chat(systemPrompt(lang, all), content, answerSchema(bubbles.length));
     } catch (error) {
       if (!look) throw error;
       // Keep only known error text: free-form server errors can echo the page, URLs or credentials.
       const message = error instanceof Error ? error.message : '';
       const reason = /^(?:the translation model answered \d{3}|the translation model gave no answer|fetch failed|The operation was aborted(?: due to timeout)?|This operation was aborted)\b/.exec(message)?.[0] ?? 'model request failed';
       console.warn(`[translate] page image failed; retrying text only: ${reason.slice(0, 200)}`);
-      ans = await e.model.chat(systemPrompt(lang), pageText(bubbles, ctx, false), answerSchema(bubbles.length));
+      ans = await e.model.chat(systemPrompt(lang, all), pageText(bubbles, ctx, false), answerSchema(bubbles.length));
     }
     const parsed = parseAnswer(ans.text, bubbles.length);
-    regions = bubbles.map((bb, i) => ({ box: bb.box, lines: bb.lines, source: bb.text, text: parsed.lines[i], letter: median(bb.lines.map((l) => Math.min(l[2] - l[0], l[3] - l[1]))) }));
+    regions = bubbles.map((bb, i) => ({ box: bb.box, lines: bb.lines, source: bb.text, text: parsed.lines[i], letter: median(bb.lines.map((l) => Math.min(l[2] - l[0], l[3] - l[1]))),
+      ...(all ? { keep: true as const } : {}) }));
     newNames = parsed.names;
   }
   // A name keeps the spelling it was first given in this series: the next pages are told it.
