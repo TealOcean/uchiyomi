@@ -18,6 +18,7 @@ import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type Keybo
 import { motion, useReducedMotion } from 'framer-motion';
 import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { HOME_KEYS } from '@/lib/homeQueries';
 import { api, ApiError, img, getCurrentUser } from '@/lib/api';
 import type { Series } from '@/lib/types';
 import { languageName } from '@/lib/format';
@@ -140,11 +141,16 @@ export function SeriesEditor({ id, series, tab: opening = 'details', onClose, on
   const rtl = useRtl();
   const plain = useReduceEffects();
   const still = useReducedMotion();
+  const qc = useQueryClient();
   const scope = useSaveScope();
   const [tab, setTab] = useState<EditTab>(opening);
   const [meta, setMeta] = useState<SeriesMeta>(() => seedMeta(series));
   const [saver] = useState(() => metaSaver(seedMeta(series), (body) => api(`/api/admin/series/${id}/meta`, { method: 'PUT', json: body }), setMeta));
-  const saveMeta = (patch: Partial<SeriesMeta>) => saver.save(patch).then(() => { onSaved(); });
+  const saveMeta = (patch: Partial<SeriesMeta>) => saver.save(patch).then(() => {
+    // A series rated 18+ on its own offers Show 18+ (#542), and it is asked for at most every five minutes.
+    if ('ageRating' in patch || 'adultExempt' in patch) void qc.invalidateQueries({ queryKey: ['adult-filter'] });
+    onSaved();
+  });
 
   const panelRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -307,8 +313,77 @@ function DetailsPane({ id, meta, save, onSaved }: { id: string; meta: SeriesMeta
         onSave={(author) => save({ author })} />
       <StatusRow value={meta.status} onSave={(status) => save({ status })} />
       <GenresRow genres={meta.genres} onSave={(genres) => save({ genres })} />
+      <AniListRow id={id} onSaved={onSaved} />
       <ComicVineRow id={id} save={save} onSaved={onSaved} />
     </>
+  );
+}
+
+interface AniListLinkState {
+  automatic: boolean;
+  link: { id: string; title: string | null; manual: boolean } | null;
+}
+
+function AniListRow({ id, onSaved }: { id: string; onSaved: () => void }) {
+  const fieldId = useId();
+  const qc = useQueryClient();
+  const { run } = useAutosave();
+  const [entry, setEntry] = useState('');
+  const [busy, setBusy] = useState(false);
+  const path = `/api/admin/series/${id}/anilist`;
+  const queryKey = ['anilist-link', id];
+  const info = useQuery({ queryKey, queryFn: () => api<AniListLinkState>(path) });
+  const link = info.data?.link;
+
+  const change = async (json: { entry: string | null } | { automatic: boolean }) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await run(async () => {
+        const next = await api<AniListLinkState>(path, { method: 'PATCH', json });
+        await qc.cancelQueries({ queryKey });
+        qc.setQueryData(queryKey, next);
+        if ('entry' in json) setEntry('');
+        onSaved();
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const submit = () => { if (entry.trim()) void change({ entry }); };
+
+  return (
+    <Row label={tr('AniList manga URL or ID')} htmlFor={fieldId} stacked>
+      {info.isError && <p className="text-sm text-fog-400" role="alert">{tr('Could not load the AniList link.')}</p>}
+      {info.data && (
+        <div className="space-y-2" data-anilist-link>
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            {link ? (
+              <>
+                <a className="text-accent" href={`https://anilist.co/manga/${encodeURIComponent(link.id)}`}
+                  target="_blank" rel="noreferrer noopener" dir="auto">{link.title || link.id}</a>
+                <span className="text-fog-400">{link.manual ? tr('Linked manually') : tr('Matched automatically')}</span>
+                <button type="button" className="btn-key" disabled={busy} onClick={() => void change({ entry: null })}>{tr('Unlink')}</button>
+              </>
+            ) : <span className="text-fog-400">{tr('No AniList link')}</span>}
+          </div>
+          <div className="flex gap-2">
+            <input id={fieldId} className="field min-w-0 flex-1" dir="ltr" value={entry} maxLength={512} disabled={busy}
+              onChange={(e) => setEntry(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } }} />
+            <button type="button" className="btn-key" disabled={busy || !entry.trim()} onClick={submit}>
+              {link ? tr('Change link') : tr('Link')}
+            </button>
+          </div>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={info.data.automatic} disabled={busy}
+              onChange={(e) => void change({ automatic: e.target.checked })} />
+            {tr('Allow automatic AniList matching')}
+          </label>
+          <p className="text-xs text-fog-400">{tr('Unlinking turns off automatic matching for this series.')}</p>
+        </div>
+      )}
+    </Row>
   );
 }
 
@@ -334,7 +409,8 @@ function volumeFacts(v: { publisher: string | null; startYear: number | null; is
 }
 
 /**
- * #508: the series' ComicVine volume, and a search to pick it by hand. Nothing at all while no ComicVine key is set (bff
+ * #508: the series' ComicVine volume, and a search to pick it by hand. While no ComicVine key is set, one line saying so in
+ * a library that chose ComicVine (#552: the row was simply missing there), and nothing at all in any other (bff
  * GET /api/admin/series/:id/comicvine says `configured`), so an install that never set one sees Edit details as it was.
  * Link stores the volume (bff lib/comicvineDetails.ts: an empty automatic cover follows it, and the automatic look leaves
  * a hand-made link alone); Use description writes the volume's description into Description, as typing it would.
@@ -352,7 +428,12 @@ function ComicVineRow({ id, save, onSaved }: { id: string; save: (p: Partial<Ser
   const [term, setTerm] = useState<string | null>(null);
   const [found, setFound] = useState<ComicVineVolume[] | null>(null);
   const [busy, setBusy] = useState(false);
-  if (!info?.configured) return null;
+  if (!info) return null;
+  if (!info.configured) {
+    return info.automatic
+      ? <Row label={tr('ComicVine')} stacked help={tr('This library uses ComicVine, but no ComicVine API key is set. An admin adds it in Admin → Settings → Series & chapters.')}><span data-comicvine-no-key /></Row>
+      : null;
+  }
   const query = term ?? info.query;
   const search = async () => {
     if (!query.trim() || busy) return;
@@ -377,6 +458,7 @@ function ComicVineRow({ id, save, onSaved }: { id: string; save: (p: Partial<Ser
     <Row label={tr('ComicVine')} htmlFor={fid} stacked
       help={link?.volumeId
         ? undefined
+        : info.automatic && link && !link.manual ? tr('ComicVine was asked, but no single volume fits this series’ name and year. Search to pick it by hand.')
         : info.automatic ? tr('This library looks series up on ComicVine by itself, by name and year. Search to pick the volume by hand.')
           : tr('Search ComicVine for this series’ volume. Linking it gives the series its cover where it has none.')}>
       <div data-comicvine>
@@ -765,7 +847,7 @@ function LibraryRow({ id, series, onSaved }: { id: string; series: Series; onSav
         setBusy(true);
         try {
           const result = await moveSeriesToLibrary([id], libraryId, options);
-          for (const key of [['library'], ['home'], ['collection'], ['series', id], ['series-privacy'], ['content-privacy']]) qc.invalidateQueries({ queryKey: key });
+          for (const key of [['library'], ...HOME_KEYS, ['collection'], ['series', id], ['series-privacy'], ['content-privacy']]) qc.invalidateQueries({ queryKey: key });
           onSaved();
           return result;
         } finally { setBusy(false); }

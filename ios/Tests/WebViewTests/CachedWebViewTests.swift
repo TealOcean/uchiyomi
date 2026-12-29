@@ -34,8 +34,11 @@ final class CachedWebViewTests: XCTestCase {
         _ = try await web.callAsyncJavaScript(Self.seed, arguments: [:], in: nil, contentWorld: .page)
         try await reloadAndWait(web, "document.body.innerText.includes('Offline fixture') && !!document.documentElement.getAttribute('data-native-navigation-layout')")
         let layout = try await web.evaluateJavaScript("document.documentElement.getAttribute('data-native-navigation-layout')") as? String
-        if layout != "side" {
-            // No native takeover on a regular iPhone: the existing floating web bar remains.
+        if #available(iOS 27.1, *), window.traitCollection.verticalBarEdge != .unspecified {
+            XCTAssertEqual(layout, "side", "A system rail must also be advertised to the current web document")
+        }
+        if layout == "bottom" {
+            // Ordinary phones and the inner display in portrait keep the web bar.
             try await waitFor(web, "!!document.querySelector('nav.fixed.bottom-0 a[href^=\"/downloads\"]')")
             XCTAssertNil(model.navigation)
             let native = try await web.evaluateJavaScript("document.documentElement.hasAttribute('data-host-navigation')") as? Bool
@@ -48,7 +51,7 @@ final class CachedWebViewTests: XCTestCase {
         try await waitFor(web, "document.documentElement.hasAttribute('data-host-navigation')")
         let state = try XCTUnwrap(model.navigation)
         XCTAssertEqual(state.auth, .offline)
-        XCTAssertEqual(state.items.filter(\.enabled).map(\.id), [.offline])
+        XCTAssertEqual(state.items.filter(\.enabled).map(\.id), [.home, .library, .offline])
         XCTAssertEqual(state.appearance?.accent, "#7c5cff")
         XCTAssertEqual(state.appearance?.muted, "#9292a3", "Inactive glyphs match Sidebar's fog-400")
         XCTAssertEqual(state.appearance?.selection.count, 9, "Selection preserves the web background alpha")
@@ -75,6 +78,12 @@ final class CachedWebViewTests: XCTestCase {
         screenshot.name = "Duo purple navigation"; screenshot.lifetime = .keepAlways; add(screenshot)
         model.navigationBridge?.reset()
         try await waitFor(web, "!document.documentElement.hasAttribute('data-host-navigation') && !!document.querySelector('nav')")
+        // A quick rotation can invalidate the native session before WebKit observes
+        // the intermediate bottom layout. The final placement must reclaim the rail.
+        model.navigationBridge?.setLayout(.bottom)
+        model.navigationBridge?.setLayout(.side)
+        try await waitFor(web, "document.documentElement.hasAttribute('data-host-navigation') && !document.querySelector('nav.fixed.bottom-0')")
+        XCTAssertEqual(model.navigation?.selected, state.selected)
         await model.addServer()
     }
 
@@ -138,10 +147,11 @@ final class CachedWebViewTests: XCTestCase {
             try await gateway.start()
             web = try await NativeWebView.make(profile: profile, policy: gateway.policy)
             mount(web!)
-            // Cold launches enter through Home. The real frontend must reach downloads
-            // itself when the upstream is unavailable and the saved identity is valid.
+            // Cold Home renders the saved collection without contacting the server.
             web!.load(URLRequest(url: profile.localOrigin))
-            try await waitFor(web!, "location.pathname === '/downloads/' && document.body.innerText.includes('Offline fixture')")
+            try await waitFor(web!, "location.pathname === '/' && !!document.querySelector('[data-offline-home]') && document.body.innerText.includes('Offline fixture')")
+            web!.load(URLRequest(url: URL(string: profile.localOrigin.absoluteString + "/library/?device=1")!))
+            try await waitFor(web!, "location.pathname === '/library/' && new URL(location.href).searchParams.get('device') === '1' && document.body.innerText.includes('Offline fixture')")
             let registrations = try await web!.callAsyncJavaScript("return (await navigator.serviceWorker.getRegistrations()).length", arguments: [:], in: nil, contentWorld: .page) as? Int
             XCTAssertEqual(registrations, 0, "The native host registered a service worker")
             // Both reader routes/chunks have never been visited. The upstream port refuses connections.

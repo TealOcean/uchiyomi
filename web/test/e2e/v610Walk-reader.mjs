@@ -198,8 +198,9 @@ const column = (page) => page.evaluate((c) => {
   const rows = [...el.querySelectorAll('[data-page]')];
   const at = rows.map((r) => ({ r, top: r.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop }))
     .filter((x) => x.top <= probe).pop();
+  // Any page image but a thumbnail (`w`, a collapsed page's band): a page read online always carries its `cv`.
   const decoded = [...el.querySelectorAll('img')].filter((i) => /\/page\/\d+$/.test(new URL(i.src, location.href).pathname)
-    && !new URL(i.src, location.href).search && i.complete && i.naturalWidth > 0).length;
+    && !new URL(i.src, location.href).searchParams.has('w') && i.complete && i.naturalWidth > 0).length;
   return {
     top: el.scrollTop, height: el.clientHeight, rows: rows.length, decoded,
     page: at ? Number(at.r.getAttribute('data-page')) : null,

@@ -98,7 +98,8 @@ import {
   startDownloadJob, clearLatestCache, FILL_MAX_CHAPTERS, REFRESH_BUDGET_MS,
 } from './sources';
 import { confirmsTitle } from '../lib/confirmTitle';
-import { chapterFileRel } from '../lib/downloader';
+import { isOwnChapterFile } from '../lib/chapterFile';
+import { kickChapterZeros } from '../lib/chapterZeros';
 import { REFETCH_BAK } from '../lib/fsAtomic';
 import type { SourceChapter } from '../lib/sources/types';
 import { getPlan, followable } from '../lib/fill';
@@ -138,6 +139,7 @@ import { titlesFromMangadexList, entriesFromMangadexList } from '../lib/mangadex
 import { MANGADEX_LANGS, canonLang, editionLang, mdLang, setUnstatedLang } from '../lib/lang';
 import { cleanMangadexLangs, mangadexLangs, setMangadexLangs, syncMangadexSources } from '../lib/sources/mangadexLangs';
 import { fetchAniListArt, fetchAniListCandidates, fetchAnimeBanner, type AniListArt } from '../lib/anilist';
+import aniListLinkRoutes from './anilistLink';
 import { namesMatch, nameKey } from '../lib/onlineMatch';
 import { READING_DIRECTIONS } from '../lib/komgaDto';
 import { learnDirection, directionFromAniListMatch } from '../lib/readingDirection';
@@ -552,15 +554,16 @@ export async function huntArt(t: { id: string; title: string }): Promise<'banner
   const names = await namesOf({ id: t.id });
   if (!names.length) names.push(t.title);
   const none: AniListArt = { banner: null, cover: null };
-  let art: AniListArt = await fetchAniListArt(t.title, names).catch(() => none);
+  const matching = await one('SELECT 1 FROM lib_series WHERE id = $1 AND NOT anilist_matching_disabled', [t.id]);
+  let art: AniListArt = matching ? await fetchAniListArt(t.title, names).catch(() => none) : { ...none };
   const harsh = t.title.replace(/\([^)]*\)/g, '').replace(/\s*[-–—:].*$/, '').trim();
-  if (!art.banner && harsh && harsh !== t.title) {
+  if (matching && !art.banner && harsh && harsh !== t.title) {
     const retry = await fetchAniListArt(harsh, names).catch(() => none);
     // The entry linked below is whichever answer was this series (both were held to its names): the retry's art used to
     // replace the first answer whole, and the link and the direction went with it.
     art = { ...(art.mediaId ? art : retry), banner: retry.banner ?? art.banner, cover: art.cover ?? retry.cover };
   }
-  if (!art.banner) art.banner = await fetchAnimeBanner(t.title, names).catch(() => null);
+  if (matching && !art.banner) art.banner = await fetchAnimeBanner(t.title, names).catch(() => null);
   if (!art.banner) art.banner = await fetchKitsuBanner(t.title, names);
   if (!art.banner && harsh && harsh !== t.title) art.banner = await fetchKitsuBanner(harsh, names);
   if (!art.cover) {
@@ -583,8 +586,7 @@ export async function huntArt(t: { id: string; title: string }): Promise<'banner
        checked_at = CASE WHEN EXCLUDED.banner IS NOT NULL AND EXCLUDED.cover IS NOT NULL THEN now() ELSE series_art.checked_at END`,
     [t.id, art.banner, art.cover],
   );
-  if (art.mediaId) {
-    await linkSeries(t.id, art.mediaId, art.mediaTitle ?? null);
+  if (art.mediaId && await linkSeries(t.id, art.mediaId, art.mediaTitle ?? null)) {
     await learnDirection({ id: t.id }, directionFromAniListMatch(names, art), 'anilist').catch(() => {});
     await learnTypeFromAniList({ id: t.id }, names, art);
   }
@@ -679,6 +681,7 @@ export default async function adminRoutes(app: FastifyInstance) {
   await app.register(rescanRoutes);
   await app.register(pageCleanupRoutes);
   await app.register(titleExtractionRoutes);
+  await app.register(aniListLinkRoutes);
 
   /** Synchronous two-sided hand-off between updateSeries and destructive route writers. */
   const claimSeriesWriter = (seriesIds: readonly string[], folders: readonly string[]) =>
@@ -739,7 +742,7 @@ export default async function adminRoutes(app: FastifyInstance) {
   // ---- server settings ----
   const SETTINGS_COLS = 'server_name, allow_registration, local_pick, automatic_title_logos, automatic_cover_titles, automatic_cover_title_generation, automatic_cover_title_apply, updater_hours, extension_hours, extension_auto_update, '
     + 'update_check, install_ping, install_ping_last, scanlator_prefs, cleanup_read, cleanup_read_days, backup_hour, backup_enabled, auto_follow_on_failure, '
-    + 'repair_enabled, komga_ghost_chapters, adult_genres, adult_sources, adult_hiding, adult_libraries, adult_genre_scopes, source_prefs, group_upgrade, borrow_names, fill_details, discover_lookups, '
+    + 'repair_enabled, komga_ghost_chapters, adult_genres, adult_sources, adult_hiding, adult_libraries, adult_genre_scopes, source_prefs, group_upgrade, borrow_names, fill_details, chapter_zeros, discover_lookups, '
     + 'mangadex_langs, unstated_lang, hide_notice_types, deleted_as_ghosts, update_smart, finish_downloads, '
     + ARCHIVE_SETTINGS_COLS;
   // `extensions_configured` is not a column: extension_hours has a NOT NULL default, so its presence says
@@ -934,6 +937,7 @@ export default async function adminRoutes(app: FastifyInstance) {
        * below the scan. Off by default. Off takes back everything it filled in.
        */
       fillDetails: z.boolean().optional(),
+      chapterZeros: z.boolean().optional(),
       /**
        * Discover's online name lookups (v0.56.0, lib/discoverIdentity.ts): AniList, MangaDex and MangaUpdates are asked,
        * once per name, which work a title shown in Discover is. On by default; off, nothing is sent anywhere and cards
@@ -1131,11 +1135,20 @@ export default async function adminRoutes(app: FastifyInstance) {
     if (b.comicvineApiKey !== undefined) {
       const key = (b.comicvineApiKey ?? '').trim();
       await q('UPDATE server_settings SET comicvine_api_key = $1, updated_at = now() WHERE id = 1', [key || null]);
+      // #552 (Kedryn): the library's box ticked first and the key pasted after is the natural order, and the look the box
+      // starts had stopped for want of a key. So the key starts it too. Reintroduce by dropping it: "saving the key looks
+      // the ComicVine libraries up" in comicvine.int.test.ts waits for a link that only the nightly makes.
+      if (key) kickComicVine();
     }
     if (b.fillDetails !== undefined) {
       await q('UPDATE server_settings SET fill_details = $1, updated_at = now() WHERE id = 1', [b.fillDetails]);
       // The same promise: off, every series shows again exactly what it showed before it was switched on.
       if (!b.fillDetails) await clearAutoDetails().catch(() => 0);
+    }
+    if (b.chapterZeros !== undefined) {
+      // Only a real change has files to rename. The answer does not wait for them (lib/chapterZeros.ts).
+      const changed = await q('UPDATE server_settings SET chapter_zeros = $1, chapter_zeros_pending = true, updated_at = now() WHERE id = 1 AND chapter_zeros <> $1 RETURNING id', [b.chapterZeros]);
+      if (changed.length) kickChapterZeros(app.log);
     }
     if (b.mangadexLangs !== undefined) {
       const before = mangadexLangs();
@@ -3156,7 +3169,7 @@ export default async function adminRoutes(app: FastifyInstance) {
       // The root itself can never be the chapter file (the path check below already forbids it: a chapter
       // file ends in `Chapter <n>.cbz`), but the rename below is a destructive move and the comparison is
       // free -- the same guard the delete route and the cleanup carry.
-      if (!abs || realSafe !== abs || abs === root || r.file !== chapterFileRel(s.folder, number)) { skipped.push({ id: bid, reason: 'not_ours' }); continue; }
+      if (!abs || realSafe !== abs || abs === root || !isOwnChapterFile(r.file, s.folder, number)) { skipped.push({ id: bid, reason: 'not_ours' }); continue; }
       eligible.push({ id: bid, number, file: r.file, abs, pruned: !!r.pruned_at });
     }
     // The listing is refreshed FIRST, so the copy fetched is the one the release rules choose NOW -- which
@@ -3401,11 +3414,16 @@ export default async function adminRoutes(app: FastifyInstance) {
   /**
    * A library just chose ComicVine: look its series up now, in the background, rather than at the next nightly -- the
    * same bounded run the nightly makes (lib/comicvineDetails.ts), which does nothing without a key and nothing while
-   * another run is going.
+   * another run is going. Every library that chose it when none is named (a key was just saved). The descriptions follow
+   * at once where Fill in missing details is on, as they do in the nightly.
    */
-  const kickComicVine = (libraryId: string) => {
-    void comicVineLookups({ libraryId, log: app.log }).catch((e) => app.log.warn(`comicvine: ${(e as Error)?.message || e}`));
-  };
+  function kickComicVine(libraryId?: string): void {
+    void (async () => {
+      const r = await comicVineLookups({ libraryId, log: app.log });
+      if (r.stopped) app.log.warn(`comicvine: stopped after ${r.asked} series: ${r.stopped}`);
+      if (r.linked && (await fillDetailsOn())) await fillDetailsFromComicVine();
+    })().catch((e) => app.log.warn(`comicvine: ${(e as Error)?.message || e}`));
+  }
 
   app.get('/api/admin/libraries', async (req) => {
     const viewer = await viewCtxFor(userIdOf(req),roleOf(req));
@@ -4751,7 +4769,7 @@ export default async function adminRoutes(app: FastifyInstance) {
     const targets = await q<{ id: string; title: string }>(
       `SELECT s.id, s.title FROM lib_series s
          LEFT JOIN series_trackers t ON t.series_id = s.id AND t.provider = 'anilist'
-        WHERE ${visibleToAll('s')} AND t.series_id IS NULL ORDER BY s.books_count DESC`,
+        WHERE ${visibleToAll('s')} AND NOT s.anilist_matching_disabled AND t.series_id IS NULL ORDER BY s.books_count DESC`,
     );
     const job = { running: true, total: targets.length, done: 0, linked: 0, misses: 0 };
     relinkJob = job;
@@ -4763,8 +4781,7 @@ export default async function adminRoutes(app: FastifyInstance) {
           const names = await namesOf({ id: t.id });
           if (!names.length) names.push(t.title);
           const m = await fetchAniListArt(t.title, names);
-          if (m.mediaId) {
-            await linkSeries(t.id, m.mediaId, m.mediaTitle ?? null);
+          if (m.mediaId && await linkSeries(t.id, m.mediaId, m.mediaTitle ?? null)) {
             await learnDirection({ id: t.id }, directionFromAniListMatch(names, m), 'anilist').catch(() => {});
             await learnTypeFromAniList({ id: t.id }, names, m);
             job.linked++;

@@ -189,7 +189,7 @@ const SLICES: [string, string, string, string][] = [
   ['components/TopNav.tsx', 'TopNav: the Updates count and the avatar', '<Link href="/updates"', '<ProfileMenu'],
   // UI refresh: the series page's chapter toolbar (keys: they act on the list), its pager, and the chapter rows' keys;
   // Home's phone header; Updates' header.
-  ['app/series/page.tsx', 'Series: the chapter toolbar', '<div data-chapter-toolbar', '{group !== ALL_GROUPS && ('],
+  ['app/series/page.tsx', 'Series: the chapter toolbar', '<div data-chapter-toolbar', 'function SeriesInner('],
   ['app/series/page.tsx', 'Series: the chapter pager', 'function ChapterPager(', 'function EditionChips('],
   ['app/page.tsx', "Home: the phone's header", '<header className="safe-top sticky top-0 z-30', '</header>'],
   ['app/updates/page.tsx', "Updates: the header's keys", '<h1 className="font-display', '</header>'],
@@ -199,7 +199,7 @@ const SLICES: [string, string, string, string][] = [
   ['app/admin/page.tsx', 'Tasks: Run now', 'function Tasks()', 'function DesktopBackups()'],
   // Step 14 (#117): where the slow archive is turned on -- keys, never chips, beside chips that stay.
   ['components/AddSeriesDialog.tsx', 'Add dialog: Archive the rest slowly', '{archiveRest > 0 && (', '</>)}'],
-  ['app/library/page.tsx', 'Library: the Archive slowly key', 'onClick={archiveSelected}', "{(isAdmin || canDownload(user))"],
+  ['app/library/page.tsx', 'Library: the Archive slowly key', 'onClick={archiveSelected}', 'onClick={() => setMore(true)}'],
   // v0.60.0: the whole select bar -- Mark read, Mark unread, Favourite, Fetch newest, More and Cancel became keys -- and
   // the filter sheet's pinned Clear all and Done.
   ['app/library/page.tsx', 'Library: the select bar', '<div ref={toolbarRef}', '{more && ('],

@@ -1030,7 +1030,8 @@ Chapter downloads and page streaming work either way; the age cap is a permissio
 `GET /api/libraries` reports `adult: true` for such a library so a client can offer the reveal, and drops
 any library rated above the caller's own `max_age_rating` entirely.
 `GET /api/adult-filter` answers `{ configured: boolean }`: whether Admin → Settings → 18+ filter names any
-genre or source, so a client can offer the same reveal on an install with no 18+ library. Only the flag, never
+genre or source, or (since v0.115.0) a series the viewer may open is rated 18+ on its own, so a client can offer the same
+reveal on an install with no 18+ library. Only the flag, never
 the lists, and always `false` for an account capped below 18.
 
 The Komga-compatible API cannot pass the parameter either, so the same preference lives on the **API
@@ -1946,6 +1947,7 @@ Admin → Import (From your tracker) to take the tracker's current number, or as
 ### Offline downloads
 ```
 GET    /api/downloads             POST   /api/downloads
+POST   /api/downloads/series-metadata
 DELETE /api/downloads/:bookId     GET    /api/books/:id/download-manifest
 ```
 
@@ -2065,6 +2067,7 @@ GET    /api/admin/art/overview    GET    /api/admin/art/candidates/:id
 GET    /api/admin/comicvine/search
 GET    /api/admin/series/:id/comicvine PUT    /api/admin/series/:id/comicvine
 DELETE /api/admin/series/:id/comicvine
+GET    /api/admin/series/:id/anilist   PATCH  /api/admin/series/:id/anilist
 GET    /api/admin/series/:id/cover-candidates
 POST   /api/admin/art/backfill    GET    /api/admin/art/backfill/status
 POST   /api/admin/trackers/relink GET    /api/admin/trackers/relink/status
@@ -2130,7 +2133,7 @@ Nothing is sent to ComicVine unless a key is set: `comicvineApiKey` on `PATCH /a
 `''` or null clears it), else the `COMICVINE_API_KEY` environment variable. The key is write-only: `GET
 /api/admin/settings` answers `comicvine: {set, from}` (`from` is `settings`, `env` or null), and the audit log records
 only `set` or `cleared`. With a key, the nightly repair's `details` step first looks up the series of the libraries that
-chose ComicVine (at most `COMICVINE_LOOKUP_MAX`, default 50, a run): one volume search each, by the series' name without
+chose ComicVine (at most `COMICVINE_LOOKUP_MAX`, default 150, a run; saving a key starts one such run at once): one volume search each, by the series' name without
 bracketed asides, kept only when the volume is named as the series is and, when the series' name carries a year in
 brackets (`Batman (2016)`), started that year -- two candidates left is no match. A match is stored as the series' link
 (`series_comicvine`) and gives the series its volume's cover where its automatic cover is empty; a miss is asked again

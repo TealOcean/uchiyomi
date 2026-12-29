@@ -1,6 +1,6 @@
 'use client';
 import { ScrollRail, CARD_RAIL } from '@/components/ScrollRail';
-import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isWide, joinedOrder, pageHeight, pairSlides, type WidePages } from '@/lib/readerSpread';
 import Link from 'next/link';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -18,7 +18,7 @@ import { isCatch, readTap, undoLeft, undoWindow, type TapZone } from '@/lib/read
 import { PAGE_ACTIONS, READER_ACTIONS, actionForKey, keyMapFor, type ReaderAction } from '@/lib/readerKeys';
 import { padMapFor } from '@/lib/readerPad';
 import { useGamepad } from '@/lib/useGamepad';
-import { ARM_MS, gapsBetween, pagesAfter, skipNeedsConfirm, stillArmed, type GapRun } from '@/lib/readerNav';
+import { ARM_MS, gapsBetween, offlineTrackChange, pagesAfter, skipNeedsConfirm, stillArmed, type GapRun } from '@/lib/readerNav';
 import { Book, EditionRow, Page, PageInfo, Series } from '@/lib/types';
 import { useAuth, canDownload } from '@/lib/auth';
 import { activeLocale, chapterLabel, languageName } from '@/lib/format';
@@ -27,6 +27,7 @@ import { numLabel } from '@/lib/numbering';
 import { useToast } from '@/components/Toast';
 import { deviceId } from '@/lib/device';
 import { ReaderEndLabel, ReaderEndRadar } from '@/components/ReaderEndRadar';
+import { deviceLibraryHref } from '@/lib/libraryView';
 import { getOfflineChapter, getPageBlob, queueProgress, noteOfflineProgress, listSeriesDownloads, setOfflinePageJunk, setOfflineSpreadMarks,offlineAccountChanged } from '@/lib/downloads';
 import { applyMarks, markOf, saveMark, spreadOptions, withMark, type SpreadMark, type SpreadOption } from '@/lib/spreadMarks';
 import { applyCover, clearCover } from '@/lib/theme';
@@ -63,6 +64,8 @@ interface PageDim { number: number; width: number | null; height: number | null;
  */
 interface Chapter { id: string; seriesId: string; seriesTitle: string; title: string; pages: PageDim[]; offline: boolean; readingDirection?: string | null; pruned?: boolean; sourceId?: string | null; spreads?: 'done' | 'pending' | 'none' }
 interface ChapterRef { id: string; label: string }
+const localRefs = (saved: Awaited<ReturnType<typeof listSeriesDownloads>>): ChapterRef[] =>
+  saved.map(c => ({ id: c.bookId, label: c.title || tr('Chapter {n}', { n: c.number }) }));
 interface FlatItem { ci: number; number: number; width: number | null; height: number | null; key: string; firstOfChapter: boolean; junk?: boolean; join?: 'rtl' | 'ltr'; mark?: SpreadMark; forced?: boolean; missing?: boolean; contentVersion?: string; collapsed?: boolean }
 
 /**
@@ -309,7 +312,8 @@ function ReaderInner() {
   const openTalk = useCallback((id: string) => setTalkFor(id), []);
   const hasKeyboard = useHasKeyboard();
   const [current, setCurrent] = useState(0);
-  const { user } = useAuth();
+  const { user, status: readerAuth } = useAuth();
+  const deviceReader = sp.get('from') === 'device' || readerAuth === 'offline';
   /** Source id -> display name from the series' own followed sources (set with the reading direction). */
   const [seriesSourceNames, setSeriesSourceNames] = useState<Record<string, string>>({});
   // The series' PRIMARY source, which keys the per-source reader default (lib/readerPrefs.ts seriesSourceOf).
@@ -326,11 +330,14 @@ function ReaderInner() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [colW, setColW] = useState(0);
   const didInitScroll = useRef(false);
+  /** `didInitScroll` as state, true from the render that holds the opening page: until then `current` is page 1, or the last chapter's. */
+  const [placed, setPlaced] = useState(false);
   /** The last `chapterId:page` a progress ping was sent for. Declared here rather than beside sendProgress
    *  because the initial-scroll effect seeds it, and that effect is defined above sendProgress. */
   const lastSent = useRef('');
   const blobUrls = useRef<Map<string, string>>(new Map());
   const appending = useRef(false);
+  const appendGeneration = useRef(0);
   /** Where the paged track stood just before the next chapter or a closing card was added to it, and when (#180). */
   const appendAnchor = useRef<{ left: number; at: number } | null>(null);
   /** #229: how many times each chapter's spreads were asked for again, and the asks still out (the spreads effect). */
@@ -434,9 +441,11 @@ function ReaderInner() {
     addressed.current = bookId;
     let alive = true;
     setReady(false);
+    setPlaced(false);
     setEnded(false);
     titleOpen.current = false;
     didInitScroll.current = false;
+    appendGeneration.current++;
     appending.current = false;
     noMore.current = false;
     setRefsFrom('none');
@@ -458,7 +467,9 @@ function ReaderInner() {
       const outcome = chapterOutcome(first);
       // `|| !first` is for the type narrower's benefit; chapterOutcome already answers 'unavailable' for null.
       if (outcome !== 'ok' || !first) { setFailed(outcome === 'ok' ? 'unavailable' : outcome); setReady(true); return; }
-      // Where to open, in order of authority: an explicit deep link, then the server, then this device.
+      // Device Library navigation must follow the saved sequence, even if an old server response
+      // is cached. Other routes still prefer current cross-device progress when the server answers.
+      const localOnly = first.offline && (deviceReader || !serverReachableHint());
       const clamp = (n: number) => Math.max(1, Math.min(n, first.pages.length || 1));
       if (wantLast) {
         setStartPage(clamp(first.pages.length || 1));
@@ -466,11 +477,8 @@ function ReaderInner() {
         // Deep link. Deliberately does NOT read progress -- see wantPage above.
         setStartPage(clamp(wantPage));
       } else {
-        // The server wins when it answers: progress is cross-device, and the outbox pushes this device's
-        // offline position up to it. The downloaded copy is a fallback, not a peer.
-        const canAsk = !(first.offline && !serverReachableHint());
         let resolved = 0;
-        if (canAsk) {
+        if (!localOnly) {
           try {
             const b = await api<Book>(`/api/books/${bookId}`);
             if (b.readProgress && !b.readProgress.completed) resolved = b.readProgress.page;
@@ -494,8 +502,8 @@ function ReaderInner() {
         setRtl(first.readingDirection === 'RIGHT_TO_LEFT');
       }
       // chapter list for prev/next/jump
-      try {
-        const list = await fetchAllBooks(first.seriesId);
+      const list = localOnly ? null : await fetchAllBooks(first.seriesId).catch(() => null);
+      if (list) {
         // ⚠️ A chapter the server's cleanup deleted is still a row in that list -- it has to be, it carries
         // everyone's progress -- and the first cut of "Chapter deleted" only handled the failure screen, so
         // next/prev walked straight onto the tombstone and showed it in the middle of a series that was
@@ -507,13 +515,13 @@ function ReaderInner() {
           setRefsFrom('live');
           setNumberOf(new Map(list.content.map((b) => [b.id, b.number])));
         }
-      } catch {
+      } else {
         // Offline, this is the only list there is. Without it every downloaded chapter reported the end of the
         // series and prev/next were both dead, because an empty list reads as "there is no next chapter".
         try {
           const local = await listSeriesDownloads(first.seriesId,user?.id??null);
           if (alive && local.length) {
-            setChapterRefs(local.map((c) => ({ id: c.bookId, label: c.title || tr('Chapter {n}', { n: c.number }) })));
+            setChapterRefs(localRefs(local));
             setRefsFrom('offline');
           }
         } catch {}
@@ -525,8 +533,8 @@ function ReaderInner() {
       let seriesType = first.offline ? seriesTypeOf(first.seriesId) : null;
       let readsRtl = first.readingDirection === 'RIGHT_TO_LEFT';
       let libLook: LibraryLook | null = null;
-      try {
-        const s = await api<Series>(`/api/series/${first.seriesId}`);
+      const s = localOnly ? null : await api<Series>(`/api/series/${first.seriesId}`).catch(() => null);
+      if (s) {
         if (alive) {
           setRtl(s?.metadata?.readingDirection === 'RIGHT_TO_LEFT');
           libLook = s?.libraryReader ?? null;
@@ -549,7 +557,7 @@ function ReaderInner() {
           // and with it that source's default and its row in the sheet.
           setSeriesSource(src);
         }
-      } catch {
+      } else {
         // offline: the downloaded record's direction, set above, stands, and the series' source is the one
         // this device saw the last time it opened the series online.
         src = seriesSourceOf(first.seriesId);
@@ -1039,6 +1047,7 @@ function ReaderInner() {
     // Page 1 too: the track is the same element from chapter to chapter, still where the last one left it.
     if (prefs.mode === 'paged' && scrollRef.current) placeTrack(scrollRef.current, slideOf[idx] ?? idx);
     setCurrent(idx);
+    setPlaced(true);
     // Seed the dedupe key so landing here does not immediately ping progress. Opening a saved Moment is
     // looking something up, not reading it, and it should not move where you were or add a reading event.
     const at = flat[idx];
@@ -1242,6 +1251,44 @@ function ReaderInner() {
     warnGap(chapters[activeCi - 1]?.id, to.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeCi, ready]);
+  // Keep the chapter sheet and continuous reading in step with the download queue.
+  // The reader's page, progress timers and already-read track stay in place.
+  const localSeries = ready && refsFrom === 'offline' ? chapters[0]?.seriesId : undefined;
+  const refreshTrack = useEffectEvent((next: ChapterRef[]) => {
+    if (!localSeries) return;
+    const change = offlineTrackChange(chapterRefs, next, chapters, activeCi ?? 0);
+    if (!change) return;
+    if (change.reopen) {
+      appendGeneration.current++;
+      appending.current = false;
+      noMore.current = false;
+      if (ended || change.keep < chapters.length) {
+        const el = scrollRef.current;
+        appendAnchor.current = el ? { left: el.scrollLeft, at: Date.now() } : null;
+      }
+      if (change.keep < chapters.length) setChapters(chapters.slice(0, change.keep));
+      setEnded(false);
+      setFailed(null);
+    }
+    setChapterRefs(next);
+  });
+  useEffect(() => {
+    const owner = user?.id;
+    if (!localSeries || !owner) return;
+    let revision = 0;
+    const refresh = async () => {
+      const request = ++revision;
+      const local = await listSeriesDownloads(localSeries, owner);
+      if (revision === request && getCurrentUser() === owner) refreshTrack(localRefs(local));
+    };
+    window.addEventListener('uchiyomi-offline-chapters-changed', refresh);
+    void refresh(); // Include saves between the initial list read and subscription.
+    return () => {
+      revision++;
+      window.removeEventListener('uchiyomi-offline-chapters-changed', refresh);
+    };
+  }, [localSeries, user?.id]);
+
   // ---- continuous reading: append next chapter near the end ----
   useEffect(() => {
     if (!ready || !flat.length || appending.current || noMore.current) return;
@@ -1249,6 +1296,7 @@ function ReaderInner() {
     // four thin slices before the end is less than a screen, and the next chapter arrived after the reader did.
     if (current < flat.length - 4 && !(prefs.mode === 'vertical' && tail)) return;
     appending.current = true;
+    const generation = appendGeneration.current;
     // Every slide added below lands on a still track when the track runs right to left (untilStill).
     const rtlTrack = pagedRtl;
     (async () => {
@@ -1261,10 +1309,20 @@ function ReaderInner() {
       const next = idx >= 0 ? chapterRefs[idx + 1] : null;
       // #180: where the track stands now, for the layout effect after `slides` to put it back.
       const hold = () => { appendAnchor.current = scrollRef.current ? { left: scrollRef.current.scrollLeft, at: Date.now() } : null; };
-      if (!next) { noMore.current = true; await untilStill(lastMoved, rtlTrack); hold(); setEnded(true); appending.current = false; return; }
+      // A nearer download or a jump may replace this append while an RTL track settles.
+      if (!next) {
+        noMore.current = true;
+        await untilStill(lastMoved, rtlTrack);
+        if (generation !== appendGeneration.current) return;
+        hold();
+        setEnded(true);
+        appending.current = false;
+        return;
+      }
       const ch = await loadChapter(next.id, prefs.joinSplit,user?.id??null);
       const outcome = chapterOutcome(ch);
       await untilStill(lastMoved, rtlTrack);
+      if (generation !== appendGeneration.current) return;
       hold();
       if (outcome === 'ok') setChapters((cs) => (cs.some((c) => c.id === ch!.id) ? cs : [...cs, ch!]));
       // There IS a next chapter -- chapterRefs says so -- and it would not load. Claiming the series is
@@ -1572,9 +1630,10 @@ function ReaderInner() {
   // home. So while reading there was no way to reach the series short of searching for it by name.
   // Prefer the ACTIVE chapter's series over chapters[0]'s: continuous reading appends chapters as you go.
   const activeSeriesId = activeChapter?.seriesId || seriesId;
-  const seriesHref = activeSeriesId ? `/series/?id=${activeSeriesId}` : null;
+  const readerSource = deviceReader ? '&from=device' : '';
+  const seriesHref = !activeSeriesId ? null : deviceReader ? deviceLibraryHref(activeSeriesId) : `/series/?id=${activeSeriesId}`;
 
-  const back = () => (typeof window !== 'undefined' && window.history.length > 1 ? router.back() : router.push(seriesId ? `/series/?id=${seriesId}` : '/'));
+  const back = () => (typeof window !== 'undefined' && window.history.length > 1 ? router.back() : router.push(seriesHref || (deviceReader ? deviceLibraryHref() : '/')));
   // ⚠️ Refresh went back to where the reader was OPENED. Continuous reading appends the next chapters to one track, but the
   // address kept naming the first, so a reload reopened that chapter (and its saved page) however far on the reader had got.
   // The address now follows the chapter on screen; progress for it is saved by the same path, so a reload resumes there.
@@ -1594,10 +1653,10 @@ function ReaderInner() {
     if (!readingChapterId || readingChapterId === bookId || bookId !== addressed.current || !didInitScroll.current) return;
     addressed.current = readingChapterId;
     urlSynced.current = readingChapterId;
-    window.history.replaceState(null, '', `/reader/?book=${readingChapterId}`);
+    window.history.replaceState(null, '', `/reader/?book=${readingChapterId}${readerSource}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readingChapterId, bookId]);
-  const goChapter = (cid?: string, atEnd = false) => { urlSynced.current = null; if (cid) router.replace(`/reader/?book=${cid}${atEnd ? '&page=last' : ''}`); };
+  }, [readingChapterId, bookId, readerSource]);
+  const goChapter = (cid?: string, atEnd = false) => { urlSynced.current = null; if (cid) router.replace(`/reader/?book=${cid}${atEnd ? '&page=last' : ''}${readerSource}`); };
   /**
    * Read this chapter in another language edition (v0.52.0): the same number there when the server holds it, else
    * that edition's page at the number, where its ghost row has Fetch -- said first, so the jump is not a surprise.
@@ -2088,8 +2147,8 @@ function ReaderInner() {
   const pageInChapter = activeChapter ? (flat[current]?.number ?? 0) : 0;
 
   // ---- translated pages (v0.85.0) ----
-  // The chapter being read is asked for from the page it is on, and the next one once it is done: the server does one
-  // page at a time, the latest ask first. While it still has pages of a chapter to do, the reader asks again every 5 s
+  // The chapter being read is asked for from the page it is on, once the reader has moved there (`placed`), and the next
+  // one once it is done: the server does one page at a time, the latest ask first. While it still has pages of a chapter to do, the reader asks again every 5 s
   // (only while the tab is in view) for the pages done since, and a done page's address changes to the translated one.
   // The server keeps only the latest ask of a chapter, so a chapter's asks go out one at a time, in the order made
   // (each waits for the one before it to settle), and the lowest page sent so far is kept (trSent): a later ask is only
@@ -2112,14 +2171,14 @@ function ReaderInner() {
       .catch(() => { if (trGen.current[id] === gen) trAsked.current.delete(id); });
   };
   useEffect(() => {
-    if (!trOn || !activeChapter || activeChapter.offline) return;
+    if (!trOn || !placed || !activeChapter || activeChapter.offline) return;
     askTranslation(activeChapter.id, Math.max(1, pageInChapter));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trOn, activeChapter?.id, trEpoch, translateAll]);
+  }, [trOn, placed, activeChapter?.id, trEpoch, translateAll]);
   // Back before the lowest page the chapter was asked from (2026-12-11): ask again from here once the page settles, so a
   // quick scrub back sends one request. The server keeps the pages already done and puts the rest from here on first.
   useEffect(() => {
-    if (!trOn || !activeChapter || activeChapter.offline) return;
+    if (!trOn || !placed || !activeChapter || activeChapter.offline) return;
     const id = activeChapter.id;
     const t = setTimeout(() => {
       const back = askBackFrom(trSent.current[id], pageInChapter);
@@ -2137,7 +2196,7 @@ function ReaderInner() {
     }, 600);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trOn, activeChapter?.id, pageInChapter, trLang, translateAll]);
+  }, [trOn, placed, activeChapter?.id, pageInChapter, trLang, translateAll]);
   const trHere = activeChapter ? trStatus[activeChapter.id] : undefined;
   useEffect(() => {
     if (!trOn || !nextId || !trHere || trHere.pending > 0) return;
