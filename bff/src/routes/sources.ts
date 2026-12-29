@@ -9,7 +9,8 @@ import { actsAsAdmin, authenticate, userIdOf, roleOf } from '../lib/auth';
 import { getSource, listSources, isSwAdapterId, SW_PREFIX, swAdapterId, withTimeout } from '../lib/sources';
 import { MANGADEX_GROUP } from '../lib/sources/mangadex';
 import { supportsCreatorSearch, unnumberedOf, type SourceAdapter, type SourceSeries, type SourceChapter } from '../lib/sources/types';
-import { chapterFileRel, sanitize, type DownloadInput } from '../lib/downloader';
+import { sanitize, type DownloadInput } from '../lib/downloader';
+import { isOwnChapterFile } from '../lib/chapterFile';
 import { downloadWithFallback } from '../lib/chapterFallback';
 import { selectChapters, type ChapterFrom } from '../lib/selectChapters';
 import { noteChapterFailure } from '../lib/chapterFailures';
@@ -1426,16 +1427,16 @@ async function artByTitle(where: { id: string } | { folder: string }, title: str
     // This add-time enrichment is implicit. Resolve the policy from the series' current library immediately before
     // sending its title; by-folder covers a fresh download after persistScan, and fails closed if that row vanished.
     // A manual Admin Art search deliberately bypasses this helper.
-    if (!(await automaticAniListAllowed(where))) return;
+    if (!(await automaticAniListAllowed(where, true))) return;
     const names = await namesOf(where);
     if (!names.includes(title)) names.unshift(title);
     // Resolving names can await the database while the series is moved.  The destination's privacy choice at the
     // actual outbound boundary wins over the earlier eligibility read.
-    if (!(await automaticAniListAllowed(where))) return;
+    if (!(await automaticAniListAllowed(where, true))) return;
     const a = await fetchAniListArt(title, names);
     // A move can also happen while AniList is answering.  Its response must not mutate art, links, type or direction
     // for a series whose new destination has opted out meanwhile.
-    if (!(await automaticAniListAllowed(where))) return;
+    if (!(await automaticAniListAllowed(where, true))) return;
     // A source cover can have created the row while automatic lookups were disabled. Completing the lookup later
     // fills only what is missing. The series/library locks make the final privacy decision and all derived DML one
     // atomic act: a move or opt-out cannot slip between the last check and art/link/type/direction writes.
@@ -1448,7 +1449,7 @@ async function artByTitle(where: { id: string } | { folder: string }, title: str
       if (a.mediaId) await linkSeriesWith(qq, seriesId, a.mediaId, a.mediaTitle ?? null);
       await learnDirectionWith(qq, { id: seriesId }, directionFromAniListMatch(names, a), 'anilist');
       await learnTypeFromAniListWith(qq, { id: seriesId }, names, a);
-    });
+    }, true);
     seriesId = done.seriesId ?? seriesId;
   } catch { /* AniList is best effort on an add */ }
   if (!addedBy) return;
@@ -3328,7 +3329,7 @@ export default async function sourceRoutes(app: FastifyInstance) {
       && row.root === DL_ROOT
       && Number.isFinite(n)
       && row.number_end == null
-      && row.file === chapterFileRel(row.folder, n);
+      && isOwnChapterFile(row.file, row.folder, n);
     if (!canonical) return refuse('not_in_place', say('restore.notInPlace'));
     if (jobBusy(row.folder)) return reply.code(409).send({ error: 'busy', message: busyMessage(row.folder) });
     // The series' own numbering and main source. ⚠️ Never `row` itself: its source_id is the tombstone's stamp, which
@@ -3427,7 +3428,7 @@ export default async function sourceRoutes(app: FastifyInstance) {
           if (!current || current.series_id !== row.series_id || current.root !== DL_ROOT
               || Number(current.number) !== n || current.number_end != null
               || current.source_id !== row.source_id || current.source_chapter_id !== row.source_chapter_id
-              || current.file !== chapterFileRel(current.folder, n)
+              || !isOwnChapterFile(current.file, current.folder, n)
               || !deliberatelyDeleted({ pruned: current.pruned_at != null, prunedReason: current.pruned_reason })) return false;
           const currentPath = await realContainedPath(DL_ROOT, current.file);
           const currentSource = getSource(current.source_id!);

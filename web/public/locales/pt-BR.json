@@ -2,8 +2,16 @@
   "_meta": {
     "language": "pt-BR",
     "note": "Machine-assisted translation, reviewed for tone but not by a native speaker. Corrections are very welcome: edit this file and open a pull request. Keys are the English source strings, so a missing entry falls back to English.",
-    "strings": 4977
+    "strings": 4993
   },
+  "AniList manga URL or ID": "URL ou ID do mangá no AniList",
+  "Could not load the AniList link.": "Não foi possível carregar o vínculo do AniList.",
+  "Linked manually": "Vinculado manualmente",
+  "Matched automatically": "Correspondência automática",
+  "No AniList link": "Sem vínculo com o AniList",
+  "Change link": "Alterar vínculo",
+  "Allow automatic AniList matching": "Permitir correspondência automática com o AniList",
+  "Unlinking turns off automatic matching for this series.": "Remover o vínculo desativa a correspondência automática para esta série.",
   "1 check found something": "1 verificação encontrou algo",
   "1 member": "1 membro",
   "1 series": "1 série",
@@ -4980,5 +4988,13 @@
   "Clear this chapter’s translations? They are made again as the pages are read.": "Limpar as traduções deste capítulo? Elas são refeitas conforme as páginas forem lidas.",
   "Translations cleared.": "Traduções limpas.",
   "Could not clear the translations": "Não foi possível limpar as traduções",
-  "Translating this page": "Traduzindo esta página"
+  "Translating this page": "Traduzindo esta página",
+  "Manage downloads": "Gerenciar downloads",
+  "Auto-update is off for this series, so nothing is fetched until it is on": "A atualização automática está desligada para esta série, então nada é baixado até ela ser ligada",
+  "Could not remove the selected series from favourites.": "Não foi possível remover as séries selecionadas dos favoritos.",
+  "Could not add the selected series to the list.": "Não foi possível adicionar as séries selecionadas à lista.",
+  "Leading zeros in chapter file names": "Zeros à esquerda nos nomes dos arquivos de capítulos",
+  "Off by default. Chapters are saved as “Chapter 0005” instead of “Chapter 5”, so e-readers and other apps list them in the right order. Chapters already downloaded are renamed too, and your own library folder is not touched.": "Desativado por padrão. Os capítulos são salvos como “Chapter 0005” em vez de “Chapter 5”, para que leitores digitais e outros aplicativos os mostrem na ordem certa. Os capítulos já baixados também são renomeados, e a sua própria pasta de biblioteca não é alterada.",
+  "This library uses ComicVine, but no ComicVine API key is set. An admin adds it in Admin → Settings → Series & chapters.": "Esta biblioteca usa o ComicVine, mas nenhuma chave de API do ComicVine foi definida. Um administrador a adiciona em Administração → Configurações → Séries e capítulos.",
+  "ComicVine was asked, but no single volume fits this series’ name and year. Search to pick it by hand.": "O ComicVine foi consultado, mas nenhum volume sozinho corresponde ao nome e ao ano desta série. Pesquise para escolher manualmente."
 }

@@ -2325,6 +2325,10 @@ ALTER TABLE libraries ADD COLUMN IF NOT EXISTS comicvine_lookup boolean NOT NULL
 -- The admin's ComicVine API key (Admin -> Settings). Read only by lib/comicvine.ts comicVineKey; the settings route
 -- answers whether one is set, never the key. NULL: none here, COMICVINE_API_KEY may still give one.
 ALTER TABLE server_settings ADD COLUMN IF NOT EXISTS comicvine_api_key text;
+-- Leading zeros in chapter files (#492, lib/chapterZeros.ts). pending: the switch was flipped and files still wait for
+-- their new names, so a restart knows to finish.
+ALTER TABLE server_settings ADD COLUMN IF NOT EXISTS chapter_zeros         boolean NOT NULL DEFAULT false;
+ALTER TABLE server_settings ADD COLUMN IF NOT EXISTS chapter_zeros_pending boolean NOT NULL DEFAULT false;
 -- The ComicVine volume a series is, and what ComicVine said about it when it was linked (lib/comicvineDetails.ts):
 -- the nightly fills a description from here without asking again. volume_id NULL is a look that found nothing, asked
 -- again after a month. linked_by: the admin who chose it (or chose "none") in Edit details, which the automatic look
@@ -2344,6 +2348,7 @@ CREATE TABLE IF NOT EXISTS series_comicvine (
 );
 -- When Fill in missing details last took a description from the series' ComicVine volume, as anilist_at is AniList's.
 ALTER TABLE series_auto_details ADD COLUMN IF NOT EXISTS comicvine_at timestamptz;
+ALTER TABLE lib_series ADD COLUMN IF NOT EXISTS anilist_matching_disabled boolean NOT NULL DEFAULT false;
 `;
 
 // Serialises migrate() across processes. CREATE TABLE IF NOT EXISTS is not safe to run concurrently:

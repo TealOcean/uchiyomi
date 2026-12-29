@@ -83,6 +83,8 @@ export function useAdminSettingsViews(extra: Partial<Record<string, ReactNode>> 
     if (body.automaticTitleLogos !== undefined) {
       for (const k of ['featured', 'series']) void qc.invalidateQueries({ queryKey: [k] });
     }
+    // Edit details draws its ComicVine row by whether a key is set (components/SeriesEditor.tsx ComicVineRow).
+    if (body.comicvineApiKey !== undefined) void qc.invalidateQueries({ queryKey: ['comicvine'] });
     if (body.scanlatorPrefs !== undefined) {
       for (const k of ['series-listing', 'series-versions', 'series-groups', 'series-scanlators']) void qc.invalidateQueries({ queryKey: [k] });
       // A block counts the blocked groups' chapters still downloaded, in every series (components/BlockedChapters.tsx).
@@ -249,8 +251,9 @@ function AdultFilterSection({ data, save }: { data: any; save: Save }) {
     const next = toggle(list, v);
     set(next);
     save({ [field]: next })
-      // Library and Home decide whether to offer the reveal from this; an emptied or first list changes it.
-      .then(() => qc.invalidateQueries({ queryKey: ['adult-filter'] }))
+      // Every query, as a ticked library below: a genre changes what every listing answers, Home's banner included, and
+      // whether Library and Home offer the reveal.
+      .then(() => qc.invalidateQueries())
       .catch(() => { set(list); toast(tr('Could not save'), 'error'); });
   };
   const named = genres.map((k) => allGenres.find((g) => g.key === k)?.label || k);
@@ -291,7 +294,7 @@ function AdultFilterSection({ data, save }: { data: any; save: Save }) {
       if (l.length) next[g] = l;
     }
     setScopes(next);
-    save({ adultGenreLibraries: next }).then(() => qc.invalidateQueries({ queryKey: ['adult-filter'] }))
+    save({ adultGenreLibraries: next }).then(() => qc.invalidateQueries())
       .catch(() => { setScopes(was); toast(tr('Could not save'), 'error'); });
   };
   const rated = libraries.filter((l) => (l.age_rating ?? 0) >= 18);
@@ -783,6 +786,10 @@ function SchedulesSection({ data, save }: { data: any; save: Save }) {
           <SwitchRow id="smart-checks" label={tr('Smart update checks')}
             help={tr('Ask series that have been quiet for a long time less often, at least every 3 days, and every series as usual while its next chapter is due. Check now always asks at once.')}
             on={data.update_smart === true} onChange={(next) => save({ updateSmart: next })} />
+          {/* v0.116.0 (#492): bff lib/chapterZeros.ts. Names in the download folder only; the app itself shows no zeros. */}
+          <SwitchRow id="chapter-zeros" label={tr('Leading zeros in chapter file names')}
+            help={tr('Off by default. Chapters are saved as “Chapter 0005” instead of “Chapter 5”, so e-readers and other apps list them in the right order. Chapters already downloaded are renamed too, and your own library folder is not touched.')}
+            on={data.chapter_zeros === true} onChange={(next) => save({ chapterZeros: next })} />
         </MoreOptions>
       </RowGroup>
 

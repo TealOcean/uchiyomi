@@ -448,6 +448,12 @@ Since v0.55.2 a file the scanner meets for the first time is numbered by these r
 
 The files Uchiyomi downloads itself are named `Chapter 12.cbz` and read exactly as before.
 
+**Leading zeros in chapter file names** (**Admin → Settings → Downloads → More options**, since v0.116.0, off by
+default) names them `Chapter 0012.cbz` instead, for e-readers and other apps that sort by the letters of a name and
+would put chapter 10 before chapter 2. Turning it on renames the chapters already downloaded, in the background; a
+series that is downloading waits its turn. Turning it off gives them their plain names back. Reading progress stays
+where it is, Uchiyomi itself goes on showing *Chapter 12*, and files in your own library folder are never renamed.
+
 **Chapters already in your library keep their numbers.** A chapter scanned before v0.55.2 goes on being read the
 old way, by the first number in its name, so nothing is renumbered behind your back and what your trackers were told
 stays true. A renamed file is a new file to the scanner and is read by the rules above. **Edit a chapter** (section
@@ -557,6 +563,8 @@ says how many are in hand. The chips:
 
 - **Mark read** / **Mark unread** and **Favourite** — for everyone. Marking a backlog read deliberately does
   not count towards streaks or the household leaderboard, since you did not read it this week.
+- **Remove from favourites** and **Add to list** (since v0.115.0, under **More**) — for everyone. *Add to list* offers the
+  lists you made by hand, or a new one; series already in the list stay as they are.
 - **Fetch newest** — for anyone who may download (the same permission as the series page's *Fetch*). For each
   selected series it grabs the newest chapter its sources list, if that one is not on the shelf yet: one
   chapter per series, whatever the series' *latest N* floor says, and without moving that floor — nothing
@@ -678,6 +686,10 @@ when the page is opened, keeps the answer, and asks again after a month (after a
 series with no AniList link, or in a library with AniList lookups off, sends nothing and shows nothing; if AniList is
 busy or unreachable the page shows the names it last kept. These are read-only and are separate from the **Other
 names** an admin keeps for searching.
+
+Admins can correct a match in **Edit details → Details**. Enter an AniList manga URL or ID and choose **Link**
+or **Change link**. **Unlink** removes the match and turns off automatic matching for that series. The
+**Allow automatic AniList matching** checkbox controls whether Uchiyomi can match the series by title.
 
 ### Cover and banner
 
@@ -1335,7 +1347,8 @@ not 18+, and never at all for a series with its own source order (*Preferring on
 order. Its estimate is shared among the sites it takes turns on, and it goes under *Needs attention* for refusals only
 when every one of them keeps refusing.
 
-**What it waits for.** Everything else goes first. It stands aside while the scheduled check, the library repair or
+**What it waits for.** A series whose **Auto-update new chapters** is off is not fetched at all: its archive stays queued,
+says so, and carries on when it is on again. Otherwise everything else goes first. It stands aside while the scheduled check, the library repair or
 the daily source check (or *Test all*) runs; while anyone else downloads from the same site or into the same
 series; while the site is cooling down, switched off or not installed; outside the hours it may run; and while the
 download disk has less free space than its floor. A site that refuses a chapter (403 or 429) is left alone for an
@@ -3414,15 +3427,15 @@ CONFIGURATION.md). The key stays on the server; the page only says whether one i
 that did not choose ComicVine, nothing is sent to ComicVine.
 
 With both, each series in that library is matched to its ComicVine *volume* (a run, such as *Saga* (2012) or *Batman*
-(2016)) — right away when you tick the box, then with the nightly repair for series added later. The match goes by the
+(2016)) — right away once the box is ticked and a key is set, in either order, then with the nightly repair for series added later. The match goes by the
 series' name, and by the year when the name carries one in brackets, as comic folders usually do: a series called
 *Batman (2016)* gets the 2016 volume. When the name alone fits two volumes and there is no year, nothing is guessed. A
 match gives the series ComicVine's cover where it has no cover of its own from a source or an earlier find, and, with
 **Fill in missing details** on, ComicVine's description where it has none — never over what the files, the source or
 you in **Edit details** said. A series ComicVine had nothing for is looked up again after a month. ComicVine allows a
-key 200 requests an hour, so the server asks about at most 50 series a run, one at a time, and remembers the answers.
+key 200 requests an hour, so the server asks about at most 150 series a run, one at a time, and remembers the answers.
 
-In **Edit details → Details**, with a key set, a **ComicVine** row searches ComicVine for any series (prefilled with
+To see or change a series' match, open the series, then **More → Edit details → Details**: with a key set, a **ComicVine** row searches ComicVine for any series (prefilled with
 its name and year): **Link** picks its volume by hand — the nightly then leaves that choice alone — and **Use
 description** puts the volume's description into *Description*. **Unlink** hands the series back to the automatic
 match.
@@ -3437,7 +3450,7 @@ your collections, updates, history, bookmarks and the OPDS feeds, and its tab do
 page. (An OPDS reader has no button to press, so for it the choice sits on its own credential:
 **Profile → Connections → External readers → Include 18+ content in this reader**, off by default.) A **Show 18+** button sits beside the sorts on the Library page and brings it all back; the reveal
 lasts until you close the browser and then it hides itself again. The button only appears for accounts that
-actually have such a library, and never for one whose age limit is below 18. While the reveal is on, a line above
+actually have such a library, or a single series rated 18+ (since v0.115.0), and never for one whose age limit is below 18. While the reveal is on, a line above
 every page says *18+ titles are showing* with a **Hide 18+** key, as Incognito reading's does, so a series page or
 search you reached from the Library still says so and still has the way back (since v0.70.0, @Squeaks72's idea).
 
@@ -3769,8 +3782,8 @@ chapter is taken from a group lower down the list (see *Sources & translations* 
 a preferred group** — the **Slow archive**, **MangaDex languages** (a link to Sources), and **Delete read chapters** with
 its **Wait (days)**, below. **Smart update checks** (since v0.61.0, off by default: the scheduled check asks a series
 that has been quiet for a long time less often, at least every three days, and every series at the normal rate while
-its next chapter is due by the release radar; *Check now* and everything you start yourself always ask at once) is under
-*More options*. **Maintenance**: the **Nightly backup** — *Off*, or the time it runs — and **Backups to keep** (section 12
+its next chapter is due by the release radar; *Check now* and everything you start yourself always ask at once) and
+**Leading zeros in chapter file names** (section 3) are under *More options*. **Maintenance**: the **Nightly backup** — *Off*, or the time it runs — and **Backups to keep** (section 12
 has both), **Repair the library nightly** — *Off*, *Safe repair* or *Fix everything* — the job described under *Health*
 above, and, when the extension engine is configured, **Update extensions automatically** and its check interval.
 **Notifications** (since v0.43.0): where new chapters and server problems are sent besides this browser — see the next
@@ -4239,7 +4252,7 @@ MangaUpdates only, never to Uchiyomi. Uchiyomi asks MangaUpdates at most once a 
 
 ## 11. Install as an app & offline
 
-In compatible [iOS wrappers](IOS.md), navigation uses the Duo's system side rail, including when folded, with Uchiyomi's own icons, rounded selection tiles and your chosen accent colour. Regular iPhones keep the web app's navigation. **More** opens the secondary destinations. Navigation disappears while reading; browser and Home Screen PWA navigation stay unchanged.
+In compatible [iOS wrappers](IOS.md), the Duo uses the system side rail when available, with Uchiyomi's icons and your chosen accent colour. On the folded cover in landscape, the icons move to the top toolbar if there is no side rail. **More** opens secondary destinations. Navigation disappears while reading. Regular iPhones, browsers and Home Screen PWAs keep the web app's navigation.
 
 Uchiyomi is a **PWA**. In your browser's menu choose **Install app** (or "Add to Home Screen" on mobile) to get a
 standalone, full-screen app icon; **Profile → Settings → This device → Install Uchiyomi** offers the same, with the
@@ -4287,11 +4300,32 @@ A partial chapter is saved offline with the same page positions as the server co
 and retry caption remain visible offline, so a missing page is never mistaken for a shorter,
 complete chapter; syncing again after the server heals it replaces the placeholder.
 
-**Opening the app with no connection at all** — on a plane, in a tunnel — works: launch it from the home
-screen and it goes straight to **Offline**, with a banner naming the account it is showing. Everything that
-needs the server (Discover, search, adding series, the admin panel) is dimmed rather than hidden, because
-there is nothing behind it until you reconnect. The moment you do, the banner clears and any reading you did
-offline is sent up.
+In **Library → Series**, turn on **On this device** (there once this device holds a chapter) to see series with at least one saved chapter.
+Search by title, use the same grid or list layout and sort by title, recent reading, chapter count
+or unread count. Counts and progress refer to saved chapters. **Filters** stays in place but is
+disabled until you turn off **On this device**. Your server filters are preserved.
+
+**Show 18+** works offline using the server's last saved classification for each series. Open
+Library while connected to refresh older downloads without fetching the pages again. Copies
+without a saved classification stay visible until the server supplies one.
+
+Open a filtered series to see its saved chapters. The same switch beside **Chapters** lets you
+show the full list while connected. **Continue** and **Next** follow the saved reading sequence
+while the filter is on. To save more chapters without turning off the filter, use
+**More → Choose chapters to save offline**. The picker and **Save all offline** still use the full series.
+
+When offline, you can still use the Series page to change the order,
+browse chapters and resume reading. Actions that need the server are disabled. Missing covers
+can use a page from a saved chapter.
+
+**Manage downloads** opens **Offline**, where you can sync or remove copies. **Library → Downloads**
+still shows what the server is fetching.
+
+**Opening the app without a connection** shows Home with the saved account named in the banner.
+**Keep reading** resumes an unfinished chapter or opens the next chapter saved on this device.
+**Recently added** shows other saved series. Use **Open your downloads** to see all your copies.
+When you reconnect, the regular Home shelves return and your reading progress syncs.
+When you open Library offline it shows **On this device** by itself, and goes back to the full Library once you reconnect.
 
 Private responses cannot enter the browser’s implicit caches, including an older worker’s image cache during an upgrade. Explicit offline downloads remain available only to their owner.
 

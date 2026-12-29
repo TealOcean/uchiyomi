@@ -6,7 +6,7 @@
 openapi: 3.1.0
 info:
   title: Uchiyomi API
-  version: 0.114.0
+  version: 0.116.1
   description: "Everything the web app does, it does over this API. Session JWTs are for the browser; scripts
     use a personal API token (Profile -> Connections -> API tokens), sent as `Authorization: Bearer uy_...`.
     Scopes: read (every token; GET plus the library search POST, which is a query), write (anything that changes data), admin (the /api/admin surface, which also
@@ -126,7 +126,37 @@ components:
         (`v1.<tokenId>.<exp>.<mac>`, decimal exp with no leading zeros; any other spelling is no cookie).
         Named UCHIYOMI-SESSION rather than KOMGA-SESSION so a real Komga on the same host does not
         overwrite it in the phone's cookie jar. POST /auth/logout clears it from a browser too.
+  responses:
+    AniListLink:
+      description: Current AniList link and per-series matching preference
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [automatic, link]
+            properties:
+              automatic: { type: boolean }
+              link:
+                type: [object, "null"]
+                required: [id, title, manual]
+                properties:
+                  id: { type: string }
+                  title: { type: [string, "null"] }
+                  manual: { type: boolean }
   schemas:
+    OfflineSeriesMetadata:
+      type: object
+      description: Locally browsable series details and the viewer's Library preferences at download time.
+      properties:
+        author: { type: string }
+        status: { type: string }
+        summary: { type: string }
+        genres: { type: array, items: { type: string } }
+        publisher: { type: string }
+        ageRating: { type: [integer, "null"] }
+        adult: { type: boolean, description: Hidden in Library when Show 18+ is off. }
+        adultHiding: { type: boolean, description: The server enables the 18+ switch. }
+        adultConfigured: { type: boolean, description: This viewer can reveal hidden titles. }
     TranslateAhead:
       type: object
       description: A series' chapters waiting to be translated ahead (#519).
@@ -1053,7 +1083,7 @@ components:
         waiting:
           type: object
           properties:
-            why: { type: string, enum: [turn, break, backoff, source_busy, pace, cooldown, disabled, source_missing, series_busy, listing, renumbering] }
+            why: { type: string, enum: [turn, break, backoff, source_busy, pace, cooldown, disabled, source_missing, series_busy, listing, renumbering, unmonitored] }
             until: { type: string, format: date-time }
             source: { type: string, description: The source's name. }
         attention:
@@ -7774,6 +7804,7 @@ paths:
                   bookId: { type: string }
                   seriesId: { type: string }
                   seriesTitle: { type: string }
+                  seriesMetadata: { $ref: '#/components/schemas/OfflineSeriesMetadata' }
                   title: { type: string }
                   number: {}
                   numberSort: { type: number, description: Reading order independent of the display number. }
@@ -7785,6 +7816,9 @@ paths:
                       page: { type: integer, minimum: 0 }
                       completed: { type: boolean }
                       lastModified: { type: string, format: date-time }
+                  scanlator: { type: string }
+                  releaseDate: { type: string }
+                  chapterTitle: { type: string }
                   pageCount: { type: integer }
                   readingDirection: { type: string }
                   mediaType: { type: [string, "null"] }
@@ -7846,6 +7880,44 @@ paths:
           description: OK
         "400":
           description: Malformed body or parameter
+        "401":
+          description: Not authenticated
+  /api/downloads/series-metadata:
+    post:
+      tags: [downloads]
+      summary: Refresh the viewer's saved series details and Library visibility flags.
+      operationId: postApiDownloadsSeriesMetadata
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [seriesIds]
+              properties:
+                seriesIds: { type: array, minItems: 1, maxItems: 100, items: { type: string, minLength: 1, maxLength: 128 } }
+      responses:
+        "200":
+          description: Missing and inaccessible series are omitted. Each visible series appears once.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [series]
+                properties:
+                  series:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/OfflineSeriesMetadata'
+                        - type: object
+                          required: [seriesId]
+                          properties:
+                            seriesId: { type: string }
+        "400":
+          description: Invalid or oversized ID batch
         "401":
           description: Not authenticated
   /api/downloads/{bookId}:
@@ -9236,6 +9308,9 @@ paths:
                   fill_details:
                     type: boolean
                     description: Whether the nightly repair fills in missing descriptions, genres, authors and covers. See fillDetails on PATCH.
+                  chapter_zeros:
+                    type: boolean
+                    description: Whether downloaded chapter files carry leading zeros. See chapterZeros on PATCH.
                   comicvine:
                     type: object
                     required: [set, from]
@@ -9535,6 +9610,13 @@ paths:
                     Switching this off deletes everything it filled in, and puts back any cover it set. For a library
                     whose provider is ComicVine (comicvineLookup on the library), the description comes from the
                     ComicVine volume the series is linked to instead of AniList (#508).
+                  type: boolean
+                chapterZeros:
+                  description: >-
+                    Leading zeros in chapter file names (since v0.116.0, #492). Off by default. On, a chapter is saved as
+                    `Chapter 0005.cbz` instead of `Chapter 5.cbz`. A change renames the chapters already in the download
+                    folder, in the background and after the answer: a series something is writing to is tried again a
+                    minute later. Ids, progress and titles do not change, and no file in the library folder is renamed.
                   type: boolean
                 comicvineApiKey:
                   type: [string, "null"]
@@ -13863,6 +13945,53 @@ paths:
           description: ComicVine's hourly limit, or this server's cap under it, is reached (`comicvine_rate_limited`).
         "502":
           description: ComicVine refused the key (`comicvine_bad_key`) or did not answer (`comicvine_unavailable`).
+  /api/admin/series/{id}/anilist:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [admin]
+      summary: Read a series' AniList link and automatic matching preference.
+      operationId: getApiAdminSeriesIdAnilist
+      security:
+        - bearer: []
+      responses:
+        "200":
+          $ref: "#/components/responses/AniListLink"
+        "401": { description: Not authenticated }
+        "403": { description: Admin permission required }
+        "404": { description: Series not found }
+    patch:
+      tags: [admin]
+      summary: Change a series' AniList link or automatic matching preference.
+      operationId: patchApiAdminSeriesIdAnilist
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              additionalProperties: false
+              properties:
+                entry:
+                  type: [string, "null"]
+                  description: AniList manga URL or decimal ID. Null unlinks and disables automatic matching.
+                automatic:
+                  type: boolean
+                  description: Whether the series allows automatic matching when the library allows AniList lookups.
+      responses:
+        "200":
+          $ref: "#/components/responses/AniListLink"
+        "400": { description: Invalid entry or request }
+        "401": { description: Not authenticated }
+        "403": { description: Admin permission required }
+        "404": { description: Series or AniList manga not found }
+        "502": { description: AniList unavailable }
   /api/admin/series/{id}/comicvine:
     get:
       tags:

@@ -7,6 +7,64 @@
 - **PostgreSQL 18 for the separate-database setups.** `deploy/docker-compose.external-db.yml`, `deploy/docker-compose.split.yml` and the CasaOS app now run `postgres:18-alpine` and mount its data at `/var/lib/postgresql` (where the 18 image keeps it). A PostgreSQL 16 data folder does not start under 18: before pulling, back up with `pg_dump`, and restore into the new, empty database afterwards. The all-in-one image already runs 18.
 - **Development stack: Supabase PostgreSQL 17** (`docker-compose.yml`; Supabase publishes no 18). A development volume from the earlier 15 image needs the same dump and restore.
 
+## v0.116.1 — 2026-12-28
+
+**Fixes: 18+ series staying in Home's banner, the black bar in the iPhone Home Screen app, ComicVine doing nothing until the night, and the missing sidebar buttons on folding iPhones.**
+
+- **A series you rate 18+ leaves the banner at the top of Home right away** ([#542](https://github.com/AngeloSha/uchiyomi/discussions/542), found by **Kedryn**). It left the rails but stayed in the banner for up to ten minutes. The same goes for a series you remove, make private or move to another library, and for a change to the 18+ filter's genres.
+- **The black bar at the bottom of the iPhone Home Screen app** ([#544](https://github.com/AngeloSha/uchiyomi/issues/544)): the fix in v0.115.0 was cancelled by another style rule. **the-ice-1** found which one, and the rule they confirmed on their own iPhone is the one used now.
+- **ComicVine starts as soon as you save its key** ([#552](https://github.com/AngeloSha/uchiyomi/discussions/552), reported by **Kedryn**). If you ticked the library's box first and added the key after, nothing was looked up until the nightly run. A run now also covers up to 150 series instead of 50, and **Edit details → Details** says when the key is missing or when no single volume fitted the name and year.
+- **iPhone app: folding iPhones show all the sidebar buttons again**, not only Home ([#551](https://github.com/AngeloSha/uchiyomi/pull/551) by **nVitius**).
+
+### Upgrading
+
+- Nothing to do: pull and restart.
+
+## v0.116.0 — 2026-12-27
+
+**Downloaded chapters can have leading zeros in their file names, so e-readers and other apps list them in the right order.**
+
+### File names
+
+- **Leading zeros in chapter file names**, under Admin → Settings → Downloads → More options, off by default ([#492](https://github.com/AngeloSha/uchiyomi/discussions/492), asked for by **Thomot512**). On, chapters are saved as `Chapter 0005.cbz` instead of `Chapter 5.cbz`. Four digits, so a series with more than 1,000 chapters sorts right too.
+- Chapters already downloaded are renamed in the background when you turn it on, and get their plain names back when you turn it off. Reading progress stays where it is, a series that is downloading waits its turn, and files in your own library folder are never renamed. Uchiyomi itself goes on showing *Chapter 5*.
+
+### Upgrading
+
+- Nothing to do: pull and restart. No file is renamed unless you turn the switch on.
+
+## v0.115.0 — 2026-12-27
+
+**Browse what you saved while offline, fix a wrong AniList match by hand, and unfavourite or list many series at once.**
+
+### Offline
+
+- **On this device**, a filter beside the Library's other controls once something is saved, shows the series saved on this device with the same search, sorting and layouts, and opens each on its normal page with its saved cover and details ([#537](https://github.com/AngeloSha/uchiyomi/pull/537), **nVitius**).
+- With no connection, Home shows *Keep reading* and *Recently added* from your saved chapters, and Library and series pages show what is saved instead of an error. A short drop, like a phone moving from Wi-Fi to mobile data, leaves the page you are on as it is.
+- Series you saved before this version learn their details and 18+ rating the next time the app is open with a connection.
+
+### AniList
+
+- **Edit details → Details** has an AniList row for admins: link a series to the right manga by its AniList address or ID, change a wrong match, or unlink it ([#545](https://github.com/AngeloSha/uchiyomi/issues/545), [#548](https://github.com/AngeloSha/uchiyomi/pull/548), **Calvin-Davidson**). Unlinking also turns off automatic matching for that series, so the wrong match does not come back. *Allow automatic AniList matching* turns it on again.
+
+### Library
+
+- **Remove from favourites** and **Add to list** for everything you selected, under Select → More ([#546](https://github.com/AngeloSha/uchiyomi/issues/546)). Add to list takes any list you made, or a new one.
+- **Show 18+** now appears when only single series are rated 18+. Before, rating one series 18+ on a server with no 18+ library, genre or source hid it with no button to bring it back ([#542](https://github.com/AngeloSha/uchiyomi/discussions/542)).
+
+### Slow archive
+
+- An archive that is waiting because the series' auto-update is off now says so. It used to show a time to go and sit at 0 without a reason ([#370](https://github.com/AngeloSha/uchiyomi/discussions/370)). Turn on *Auto-update new chapters* under Edit details → New chapters and it carries on.
+
+### iPhone and iPad
+
+- The app added to an iPhone's Home Screen fills the screen to the bottom edge, where iOS left a black bar ([#544](https://github.com/AngeloSha/uchiyomi/issues/544), with **the-ice-1**'s fix).
+- iOS app: on a folding iPhone, navigation follows the side rail or the top toolbar as the phone is folded and turned ([#538](https://github.com/AngeloSha/uchiyomi/pull/538), **nVitius**).
+
+### Upgrading
+
+- Nothing to do: pull and restart. Dependencies are updated in the server, web and desktop apps.
+
 ## v0.114.0 — 2026-12-20
 
 **Choose which chapters to save offline, and follow their progress on the Offline page.**
