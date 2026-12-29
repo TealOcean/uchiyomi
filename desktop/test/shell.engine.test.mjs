@@ -130,7 +130,8 @@ test('install: download -> verify -> unpack -> start -> "installed"; stop throug
     const r = JSON.parse(fs.readFileSync(report, 'utf8'));
     assert.equal(r.env.UCHIYOMI_ENGINE_ROOT_DIR, L.engine);
     assert.equal(r.env.UCHIYOMI_ENGINE_FLARESOLVERR_URL, 'http://127.0.0.1:9/token');
-    assert.equal(r.cwd, e.runtimeDir);
+    // Real paths: macOS's temp folder is a symlink, and a process is told its working folder resolved.
+    assert.equal(fs.realpathSync(r.cwd), fs.realpathSync(e.runtimeDir));
     assert.ok(r.argv.includes(`-Dsuwayomi.tachidesk.config.server.port=${port}`));
     const authed = await fetch(`http://127.0.0.1:${port}/api/v1/settings/about`, { headers: { authorization: `Basic ${Buffer.from('eu:ep').toString('base64')}` } });
     assert.equal(authed.status, 200);
