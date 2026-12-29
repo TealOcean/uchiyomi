@@ -330,6 +330,8 @@ function ReaderInner() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [colW, setColW] = useState(0);
   const didInitScroll = useRef(false);
+  /** `didInitScroll` as state, true from the render that holds the opening page: until then `current` is page 1, or the last chapter's. */
+  const [placed, setPlaced] = useState(false);
   /** The last `chapterId:page` a progress ping was sent for. Declared here rather than beside sendProgress
    *  because the initial-scroll effect seeds it, and that effect is defined above sendProgress. */
   const lastSent = useRef('');
@@ -439,6 +441,7 @@ function ReaderInner() {
     addressed.current = bookId;
     let alive = true;
     setReady(false);
+    setPlaced(false);
     setEnded(false);
     titleOpen.current = false;
     didInitScroll.current = false;
@@ -1044,6 +1047,7 @@ function ReaderInner() {
     // Page 1 too: the track is the same element from chapter to chapter, still where the last one left it.
     if (prefs.mode === 'paged' && scrollRef.current) placeTrack(scrollRef.current, slideOf[idx] ?? idx);
     setCurrent(idx);
+    setPlaced(true);
     // Seed the dedupe key so landing here does not immediately ping progress. Opening a saved Moment is
     // looking something up, not reading it, and it should not move where you were or add a reading event.
     const at = flat[idx];
@@ -2143,8 +2147,8 @@ function ReaderInner() {
   const pageInChapter = activeChapter ? (flat[current]?.number ?? 0) : 0;
 
   // ---- translated pages (v0.85.0) ----
-  // The chapter being read is asked for from the page it is on, and the next one once it is done: the server does one
-  // page at a time, the latest ask first. While it still has pages of a chapter to do, the reader asks again every 5 s
+  // The chapter being read is asked for from the page it is on, once the reader has moved there (`placed`), and the next
+  // one once it is done: the server does one page at a time, the latest ask first. While it still has pages of a chapter to do, the reader asks again every 5 s
   // (only while the tab is in view) for the pages done since, and a done page's address changes to the translated one.
   // The server keeps only the latest ask of a chapter, so a chapter's asks go out one at a time, in the order made
   // (each waits for the one before it to settle), and the lowest page sent so far is kept (trSent): a later ask is only
@@ -2167,14 +2171,14 @@ function ReaderInner() {
       .catch(() => { if (trGen.current[id] === gen) trAsked.current.delete(id); });
   };
   useEffect(() => {
-    if (!trOn || !activeChapter || activeChapter.offline) return;
+    if (!trOn || !placed || !activeChapter || activeChapter.offline) return;
     askTranslation(activeChapter.id, Math.max(1, pageInChapter));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trOn, activeChapter?.id, trEpoch, translateAll]);
+  }, [trOn, placed, activeChapter?.id, trEpoch, translateAll]);
   // Back before the lowest page the chapter was asked from (2026-12-11): ask again from here once the page settles, so a
   // quick scrub back sends one request. The server keeps the pages already done and puts the rest from here on first.
   useEffect(() => {
-    if (!trOn || !activeChapter || activeChapter.offline) return;
+    if (!trOn || !placed || !activeChapter || activeChapter.offline) return;
     const id = activeChapter.id;
     const t = setTimeout(() => {
       const back = askBackFrom(trSent.current[id], pageInChapter);
@@ -2192,7 +2196,7 @@ function ReaderInner() {
     }, 600);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trOn, activeChapter?.id, pageInChapter, trLang, translateAll]);
+  }, [trOn, placed, activeChapter?.id, pageInChapter, trLang, translateAll]);
   const trHere = activeChapter ? trStatus[activeChapter.id] : undefined;
   useEffect(() => {
     if (!trOn || !nextId || !trHere || trHere.pending > 0) return;
