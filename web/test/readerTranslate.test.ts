@@ -168,6 +168,45 @@ test('I3: a page before the one the chapter was asked from shows no sign, since 
   assert.match(page, /pageTranslating\(trStatus\[ch\.id\], n, trOn && !ch\.offline, trFrom\.current\[ch\.id\]\)/);
 });
 
+test('a chapter opened part-way is asked for from the page it opens on, not from the page the reader held before it moved there', () => {
+  // The chapter is in hand several renders before the reader moves to its opening page; until then `current` is page 1, or
+  // wherever the last chapter was left. The effect itself is run over those renders, its dependencies compared as React does.
+  const page = read('app/reader/page.tsx');
+  const effect = page.match(/useEffect\(\(\) => \{\n((?:(?!useEffect\()[\s\S])*?askTranslation\(activeChapter\.id, Math\.max\(1, pageInChapter\)\);[\s\S]*?)\n  \}, \[([^\]]*)\]\);/);
+  assert.ok(effect, 'the effect that first asks for the chapter on screen');
+  type Render = { id: string; pageInChapter: number; placed: boolean };
+  const asksOver = (renders: Render[]) => {
+    const asks: [string, number][] = [];
+    let last: unknown[] | undefined;
+    for (const { id, pageInChapter, placed } of renders) {
+      const scope = {
+        trOn: true, trEpoch: 0, translateAll: false, activeChapter: { id, offline: false }, pageInChapter, placed,
+        // As the reader's own: a chapter already asked for is not asked for again.
+        askTranslation: (book: string, from: number) => { if (!asks.some(([b]) => b === book)) asks.push([book, from]); },
+      };
+      const run = (body: string) => new Function(...Object.keys(scope), body)(...Object.values(scope));
+      const deps: unknown[] = run(`return [${effect[2]}]`);
+      if (!last || deps.some((d, i) => !Object.is(d, last![i]))) run(effect[1]);
+      last = deps;
+    }
+    return asks;
+  };
+  // Reintroduce by dropping `placed` from the effect: page 1 is asked for, and pages 1-4 are translated before page 5.
+  assert.deepEqual(asksOver([{ id: 'a', pageInChapter: 1, placed: false }, { id: 'a', pageInChapter: 5, placed: true }]), [['a', 5]]);
+  // Jumping on from page 20 of one chapter to the start of the next: pages 1-19 of the new one must not be left out.
+  assert.deepEqual(asksOver([
+    { id: 'a', pageInChapter: 20, placed: true }, { id: 'a', pageInChapter: 20, placed: false },
+    { id: 'b', pageInChapter: 20, placed: false }, { id: 'b', pageInChapter: 1, placed: true },
+  ]), [['a', 20], ['b', 1]]);
+  // Opening on page 1 moves nowhere, and still asks.
+  assert.deepEqual(asksOver([{ id: 'a', pageInChapter: 1, placed: false }, { id: 'a', pageInChapter: 1, placed: true }]), [['a', 1]]);
+  // `placed` goes with the page: set in the commit that sets it, cleared when another chapter starts to load.
+  assert.match(page, /setCurrent\(idx\);\n\s+setPlaced\(true\);/);
+  assert.match(page, /setReady\(false\);\n\s+setPlaced\(false\);/);
+  // The ask for earlier pages waits too: a chapter opened a second time is not "gone back" in while it loads.
+  assert.match(page, /if \(!trOn \|\| !placed \|\| !activeChapter \|\| activeChapter\.offline\) return;\n\s+const id = activeChapter\.id;/);
+});
+
 test('going back before the page a chapter was asked from asks again from there, so those pages are translated too', () => {
   // Owner, 2026-12-11: opened at page 25, went back to 17, which got no sign; the server had never queued it.
   assert.equal(askBackFrom(25, 17), 17, 'before from: ask from here');
