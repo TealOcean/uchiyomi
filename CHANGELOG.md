@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Reader
+
+- **Translated pages: a chapter opened part-way is translated from the page you open**, not from page 1. Going back to earlier pages asks for those too.
+
 ### Upgrading
 
 - **PostgreSQL 18 for the separate-database setups.** `deploy/docker-compose.external-db.yml`, `deploy/docker-compose.split.yml` and the CasaOS app now run `postgres:18-alpine` and mount its data at `/var/lib/postgresql` (where the 18 image keeps it). A PostgreSQL 16 data folder does not start under 18: before pulling, back up with `pg_dump`, and restore into the new, empty database afterwards. The all-in-one image already runs 18.

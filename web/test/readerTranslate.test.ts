@@ -227,7 +227,7 @@ test('going back before the page a chapter was asked from asks again from there,
   assert.match(body, /^const t = setTimeout\(\(\) => \{\s*const back = askBackFrom\(trSent\.current\[id\], pageInChapter\);\s*if \(back === null\) return;\s*trSent\.current\[id\] = back;/);
   assert.match(body, /sendAsk\(id, back\)\s*\.then\(\(st\) => \{\s*if \(trGen\.current\[id\] !== gen\) return;\s*trFrom\.current\[id\] = Math\.min\(trFrom\.current\[id\] \?\? back, back\);/);
   assert.match(body, /\.catch\(\(\) => \{ if \(trSent\.current\[id\] === back\) trSent\.current\[id\] = trFrom\.current\[id\]; \}\);\s*\}, 600\);\s*return \(\) => clearTimeout\(t\);/);
-  assert.match(page, /\}, \[trOn, activeChapter\?\.id, pageInChapter, trLang, translateAll\]\);/);
+  assert.match(page, /\}, \[trOn, placed, activeChapter\?\.id, pageInChapter, trLang, translateAll\]\);/);
 });
 
 test('refreshing edited pages forgets what was asked, so the chapter on screen is asked again', () => {
@@ -246,7 +246,7 @@ test('refreshing edited pages forgets what was asked, so the chapter on screen i
   assert.match(refresh, /cleanupAnchor\.current = anchor;\s*forgetAsks\(\);\s*if \(!anchor\) setTrEpoch\(\(e\) => e \+ 1\);/);
   // An ask that fails after a forget or a clear no longer forgets the newer ask made since.
   assert.match(page, /\.catch\(\(\) => \{ if \(trGen\.current\[id\] === gen\) trAsked\.current\.delete\(id\); \}\);/);
-  assert.match(page, /askTranslation\(activeChapter\.id, Math\.max\(1, pageInChapter\)\);\s*\/\/ eslint-disable-next-line react-hooks\/exhaustive-deps\s*\}, \[trOn, activeChapter\?\.id, trEpoch, translateAll\]\);/);
+  assert.match(page, /askTranslation\(activeChapter\.id, Math\.max\(1, pageInChapter\)\);\s*\/\/ eslint-disable-next-line react-hooks\/exhaustive-deps\s*\}, \[trOn, placed, activeChapter\?\.id, trEpoch, translateAll\]\);/);
 });
 
 // ---- #519 ----
