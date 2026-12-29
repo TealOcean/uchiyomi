@@ -4,7 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TORCH_FORCE_WEIGHTS_ONLY_LOAD=1
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libglib2.0-0 \
  && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
-      torch==2.8.0+cpu torchvision==0.23.0
+      torch==2.16.0+cpu torchvision==0.29.1+cpu
 COPY requirements.txt /service/requirements.txt
 RUN pip install --no-cache-dir -r /service/requirements.txt
 # build-worker.py supplies an archive from the exact verified Git commit; no runtime downloads.
